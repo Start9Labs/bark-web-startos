@@ -2,10 +2,10 @@
 # StartOS. The bark-web frontend and its API proxy are built from the upstream
 # git tag; barkd and rclone are fetched as release binaries with pinned checksums.
 
-ARG BARK_WEB_VERSION=0.12.0
-ARG BARK_WEB_COMMIT=3207f6cd38d8dfca5ddeb1a3bec50043f12a3b74
-ARG BARK_VERSION=0.9.0
-ARG RCLONE_VERSION=1.76.0
+ARG BARK_WEB_VERSION=0.132.0
+ARG BARK_WEB_COMMIT=bb2e04ce091533c63a44f2855f774a010cf47051
+ARG BARK_VERSION=0.9.1
+ARG RCLONE_VERSION=1.76.1
 
 # ---- Upstream source checkout ----
 FROM docker.io/debian:bookworm-slim AS source
@@ -42,8 +42,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && rm -rf /var/lib/apt/lists/*
 ARG BARK_VERSION
 ARG TARGETARCH
-ARG BARKD_SHA256_AMD64=840d559de5a6b744bac0fedeea66e32d985e01c62763393f1e896e0c53dc1eb4
-ARG BARKD_SHA256_ARM64=7dd4b94db8512cf021060c14828d916547326f93a625e78bfeb870ad3eadd344
+ARG BARKD_SHA256_AMD64=e3430865c1407214e9ec502631a5afbf0822a93b4df1b63ebb1c79026f767726
+ARG BARKD_SHA256_ARM64=48ce525f0105a3577d907bbccab3812fa5dbba721eb254fbcc82be0f1b1c9241
 WORKDIR /out
 RUN case "${TARGETARCH}" in \
       amd64) ARCH="x86_64"; SHA="${BARKD_SHA256_AMD64}" ;; \
@@ -61,8 +61,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && rm -rf /var/lib/apt/lists/*
 ARG RCLONE_VERSION
 ARG TARGETARCH
-ARG RCLONE_SHA256_AMD64=9db7ee9b725bce7cdd195b9183449a4c6fb93cad3e6578e70b87c0bc7f6062e9
-ARG RCLONE_SHA256_ARM64=c486d404ecbc4bb3d54052a0efaf9e652cf0d2c645e4523f7a2aefa112fe029c
+ARG RCLONE_SHA256_AMD64=4518e2fe43af85d241153f03e85e0fc16f52d89c07425fc500cfa23b8b59d108
+ARG RCLONE_SHA256_ARM64=9265560cfed1f2aad3f1db645cc807df1d635e7d0db276343f1f5d3dd94b9163
 WORKDIR /out
 RUN case "${TARGETARCH}" in \
       amd64) SHA="${RCLONE_SHA256_AMD64}" ;; \

@@ -23,6 +23,8 @@ curl -s 'https://gitlab.com/api/v4/projects/ark-bitcoin%2Fbark/repository/compar
   git ls-remote --tags --sort=v:refname https://gitlab.com/ark-bitcoin/bark-web.git | tail
   ```
 
+  The package version takes the release's own version, the `version` in that tag's `package.json` and its `CHANGELOG.md` heading, not the tag's spelling. They can differ: release 0.13.0 was tagged `v0.132.0`. `BARK_WEB_VERSION` keeps the tag's spelling, since the build clones `v${BARK_WEB_VERSION}`.
+
   Confirm the paired daemon release in that tag's `.env.mainnet` and `docker/checksums.env`. Also record the bundled client version from `package-lock.json` under `node_modules/@secondts/barkd`; a patch difference is expected when upstream pins one.
 
 - **barkd** ([ark-bitcoin/bark](https://gitlab.com/ark-bitcoin/bark)) — release tags are named `bark-<version>`:
