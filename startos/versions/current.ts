@@ -1,9 +1,13 @@
-import { VersionInfo } from '@start9labs/start-sdk'
+import { IMPOSSIBLE, VersionInfo } from '@start9labs/start-sdk'
 
 export const current = VersionInfo.of({
   version: '0.13.0:0',
   releaseNotes: {
     en_US: `Updates Bark Web to 0.13.0 and the wallet daemon to 0.9.1.
+
+**Upgrade**
+
+This update changes the wallet database and blocks downgrades. Use Bark Web 0.13.0 or later to restore a wallet snapshot taken after updating.
 
 **Security**
 
@@ -21,6 +25,10 @@ export const current = VersionInfo.of({
 Full notes: https://gitlab.com/ark-bitcoin/bark-web/-/blob/v0.132.0/CHANGELOG.md • https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.9.1`,
     es_ES: `Actualiza Bark Web a 0.13.0 y el demonio del monedero a 0.9.1.
 
+**Actualización**
+
+Esta actualización cambia la base de datos del monedero e impide volver a versiones anteriores. Usa Bark Web 0.13.0 o una versión posterior para restaurar una copia del monedero creada después de actualizar.
+
 **Seguridad**
 
 - Corrige una vulnerabilidad que permitía a un servidor Ark hacer que el monedero perdiera las monedas de una renovación delegada.
@@ -36,6 +44,10 @@ Full notes: https://gitlab.com/ark-bitcoin/bark-web/-/blob/v0.132.0/CHANGELOG.md
 
 Notas completas: https://gitlab.com/ark-bitcoin/bark-web/-/blob/v0.132.0/CHANGELOG.md • https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.9.1`,
     de_DE: `Aktualisiert Bark Web auf 0.13.0 und den Wallet-Daemon auf 0.9.1.
+
+**Update**
+
+Das Update ändert die Wallet-Datenbank. Ein Downgrade ist nicht möglich. Für die Wiederherstellung danach erstellter Wallet-Backups ist Bark Web 0.13.0 oder neuer erforderlich.
 
 **Sicherheit**
 
@@ -53,6 +65,10 @@ Notas completas: https://gitlab.com/ark-bitcoin/bark-web/-/blob/v0.132.0/CHANGEL
 Vollständige Hinweise: https://gitlab.com/ark-bitcoin/bark-web/-/blob/v0.132.0/CHANGELOG.md • https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.9.1`,
     pl_PL: `Aktualizuje Bark Web do 0.13.0 i demona portfela do 0.9.1.
 
+**Aktualizacja**
+
+Aktualizacja zmienia bazę danych portfela. Nie można wrócić do wcześniejszej wersji. Do przywrócenia kopii portfela utworzonej po aktualizacji użyj Bark Web 0.13.0 lub nowszej wersji.
+
 **Bezpieczeństwo**
 
 - Naprawia lukę, przez którą serwer Ark mógł sprawić, że portfel tracił monety z delegowanego odświeżenia.
@@ -69,6 +85,10 @@ Vollständige Hinweise: https://gitlab.com/ark-bitcoin/bark-web/-/blob/v0.132.0/
 Pełne informacje: https://gitlab.com/ark-bitcoin/bark-web/-/blob/v0.132.0/CHANGELOG.md • https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.9.1`,
     fr_FR: `Met à jour Bark Web vers 0.13.0 et le démon du portefeuille vers 0.9.1.
 
+**Mise à jour**
+
+Cette mise à jour modifie la base de données du portefeuille et empêche de revenir à une version antérieure. Utilisez Bark Web 0.13.0 ou une version plus récente pour restaurer une sauvegarde du portefeuille effectuée après la mise à jour.
+
 **Sécurité**
 
 - Corrige une vulnérabilité qui permettait à un serveur Ark de faire perdre au portefeuille les pièces d'un rafraîchissement délégué.
@@ -84,5 +104,8 @@ Pełne informacje: https://gitlab.com/ark-bitcoin/bark-web/-/blob/v0.132.0/CHANG
 
 Notes complètes : https://gitlab.com/ark-bitcoin/bark-web/-/blob/v0.132.0/CHANGELOG.md • https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.9.1`,
   },
-  migrations: {},
+  migrations: {
+    // barkd before 0.9.1 cannot read BoardV2 checkpoints.
+    down: IMPOSSIBLE,
+  },
 })

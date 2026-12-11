@@ -17,13 +17,14 @@ curl -s 'https://gitlab.com/api/v4/projects/ark-bitcoin%2Fbark/repository/compar
 
 ## Determining the upstream versions
 
-- **bark-web** ([ark-bitcoin/bark-web](https://gitlab.com/ark-bitcoin/bark-web)) — latest git tag:
+- **bark-web** ([ark-bitcoin/bark-web](https://gitlab.com/ark-bitcoin/bark-web)) — recent published releases:
 
   ```sh
-  git ls-remote --tags --sort=v:refname https://gitlab.com/ark-bitcoin/bark-web.git | tail
+  curl -fsSL 'https://gitlab.com/api/v4/projects/ark-bitcoin%2Fbark-web/releases?order_by=released_at&sort=desc&per_page=10' \
+    | jq -r '.[].tag_name'
   ```
 
-  The package version takes the release's own version, the `version` in that tag's `package.json` and its `CHANGELOG.md` heading, not the tag's spelling. They can differ: release 0.13.0 was tagged `v0.132.0`. `BARK_WEB_VERSION` keeps the tag's spelling, since the build clones `v${BARK_WEB_VERSION}`.
+  Compare stable releases by the `version` in each tag's `package.json` and confirm it matches the `CHANGELOG.md` heading. Do not sort by tag name: `v0.132.0` is release 0.13.0. Use the release version for the package and the exact tag without its leading `v` for `BARK_WEB_VERSION`.
 
   Confirm the paired daemon release in that tag's `.env.mainnet` and `docker/checksums.env`. Also record the bundled client version from `package-lock.json` under `node_modules/@secondts/barkd`; a patch difference is expected when upstream pins one.
 
@@ -44,7 +45,7 @@ curl -s 'https://gitlab.com/api/v4/projects/ark-bitcoin%2Fbark/repository/compar
 1. In `bark.Dockerfile`, update the `ARG BARK_WEB_VERSION` and `ARG BARK_VERSION` defaults, and set `ARG BARK_WEB_COMMIT` to the commit the new tag names (the build fails if they disagree):
 
    ```sh
-   git ls-remote https://gitlab.com/ark-bitcoin/bark-web.git 'refs/tags/v<version>*'
+   git ls-remote https://gitlab.com/ark-bitcoin/bark-web.git 'refs/tags/<tag>' 'refs/tags/<tag>^{}'
    ```
 
    For an annotated tag, use the `^{}` line: that is the commit.
