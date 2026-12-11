@@ -1,8 +1,14 @@
 import { T } from '@start9labs/start-sdk'
 import * as https from 'https'
 import { URLSearchParams } from 'url'
-import { backupConfigJson } from '../fileModels/backupConfig.json'
-import { backupStateJson } from '../fileModels/backupState.json'
+import {
+  backupConfigJson,
+  readBackupConfigSnapshot,
+} from '../fileModels/backupConfig.json'
+import {
+  backupErrorForConfig,
+  backupStateJson,
+} from '../fileModels/backupState.json'
 import { i18n } from '../i18n'
 import { sdk } from '../sdk'
 import {
@@ -652,17 +658,14 @@ export const configureBackup = sdk.Action.withInput(
   },
 
   async ({ effects, input }) => {
-    const cfg = (await backupConfigJson
+    const state = await backupStateJson
       .read()
       .once()
-      .catch(() => null)) as any
+      .catch(() => null)
+    const saved = await readBackupConfigSnapshot()
+    const cfg = saved?.config as any
     const patch: any = {}
-    const lastError = (
-      await backupStateJson
-        .read()
-        .once()
-        .catch(() => null)
-    )?.lastError
+    const lastError = saved ? backupErrorForConfig(state, saved.digest) : null
     const refused = refusedSignins(lastError)
     const reauth: string[] = []
     let signinEndsNote = ''

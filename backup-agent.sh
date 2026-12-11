@@ -24,6 +24,7 @@ MNEMONIC="$WALLET_DIR/mnemonic"
 CONFIG=/data/backup-config.json
 FLAGS=/data/startupFlags.json
 STATE="$WALLET_DIR/.backup-state.json"
+STATE_TMP=/data/.backup-state.json.tmp
 # Freshness high-water-mark: the generation of the last snapshot we shipped.
 # Lives on /data (NOT excluded from the native StartOS backup) so it travels
 # with the wallet pointer and gives restore an independent "newest known"
@@ -44,11 +45,9 @@ META_NAME=wallet.meta      # per-target freshness marker (encrypted alongside)
 # onto an older snapshot cannot pass it off as current. Dropped on restore.
 GEN_TABLE=startos_backup_gen
 WALLET_ID=''               # this wallet's folder on every external target
-CONFIG_DIGEST=''
 
-BACKSTOP=300        # seconds; unconditional snapshot cadence (catches silent
-                    # on-chain mutations and inotify gaps)
-DEBOUNCE=3          # seconds; let a burst of writes settle before snapshotting
+BACKSTOP=300        # seconds; snapshot even if file metadata hasn't changed
+POLL_INTERVAL=3     # seconds
 RCLONE_FLAGS="--contimeout=15s --timeout=120s --retries=2 --low-level-retries=2"
 
 log() { echo "[backup-agent] $*" >&2; }
@@ -56,24 +55,26 @@ log() { echo "[backup-agent] $*" >&2; }
 # ---- state helpers (atomic merge into STATE) -------------------------------
 # All jq args are forwarded; the current state (or {}) is the input document.
 state_merge() {
-  mkdir -p "$WORK"
-  _tmp="$WORK/.state.$$"
-  _cur='{}'
-  [ -s "$STATE" ] && _cur=$(cat "$STATE" 2>/dev/null)
+  _cur=$(jq -c 'objects' "$STATE" 2>/dev/null) || _cur=''
   [ -n "$_cur" ] || _cur='{}'
-  printf '%s' "$_cur" | jq "$@" > "$_tmp" 2>/dev/null && mv "$_tmp" "$STATE" || rm -f "$_tmp"
+  printf '%s' "$_cur" | jq "$@" > "$STATE_TMP" 2>/dev/null && mv -T "$STATE_TMP" "$STATE" || {
+    rm -f "$STATE_TMP"
+    return 1
+  }
 }
-state_set_str() { state_merge --arg v "$2" ". + {\"$1\": \$v}"; }
 state_get() { jq -r ".$1 // empty" "$STATE" 2>/dev/null || true; }
+record_error() {
+  state_merge --arg error "$1" --arg config "$CONFIG_DIGEST" \
+    '. + { lastError: $error, lastErrorConfigSha256: $config }'
+}
 
-# One copy of $CONFIG per run, so the digest names the settings actually used.
-# The backup-status health check compares it with a hash of the current file.
+# A run's digest identifies the exact settings it used.
 load_config() {
   mkdir -p "$WORK"
-  CONFIG_DIGEST=''
-  cp "$CONFIG" "$CONFIG_SNAP" 2>/dev/null || { : > "$CONFIG_SNAP"; return 0; }
-  CONFIG_DIGEST=$(sha256sum "$CONFIG_SNAP" | awk '{print $1}')
+  cp "$CONFIG" "$CONFIG_SNAP" 2>/dev/null || : > "$CONFIG_SNAP"
+  hash_config_snapshot
 }
+hash_config_snapshot() { CONFIG_DIGEST=$(sha256sum "$CONFIG_SNAP" | awk '{print $1}'); }
 cfg() { jq -r "$1" "$CONFIG_SNAP" 2>/dev/null; }
 # Each ENABLED external target's provider name; a folder path may hold spaces,
 # so loops iterate these names and read the path with target_path.
@@ -163,9 +164,8 @@ EOF
 # obscured HERE with `rclone obscure` — the only format rclone accepts — so the
 # TS side never round-trips through an obscure/reveal heuristic.
 build_conf() {
-  load_config
-  [ "$(cfg '.sftp.enabled // false')" = true ] && pin_sftp_host_key
   wallet_id || return 1
+  [ "$(cfg '.sftp.enabled // false')" = true ] && pin_sftp_host_key
   # Always-on local backend (no credentials).
   printf '[local]\ntype = local\n' > "$RCONF"
   if [ "$(cfg '.gdrive.enabled // false')" = true ]; then
@@ -205,6 +205,16 @@ build_conf() {
   done
 }
 
+save_sftp_pin() (
+  # The SDK's FileHelper also locks the current config inode before replacing it.
+  flock -x 8 || return 1
+  [ /proc/self/fd/8 -ef "$CONFIG" ] && cmp -s "$CONFIG_SNAP" "$CONFIG" || return 1
+  cp "$1" "$CONFIG.tmp" && mv -T "$CONFIG.tmp" "$CONFIG" || {
+    rm -f "$CONFIG.tmp"
+    return 1
+  }
+) 8<"$CONFIG"
+
 # A target saved before host keys were recorded has none: pin whatever key the
 # server presents now, so every later connection is held to it. An empty
 # known_hosts file makes rclone refuse every key, so a failed scan fails closed.
@@ -212,9 +222,13 @@ pin_sftp_host_key() {
   [ -z "$(cfg '.sftp.knownHosts // empty')" ] || return 0
   _keys=$(ssh-keyscan -T 10 -p "$(cfg '.sftp.port // "22"')" "$(cfg '.sftp.host // empty')" 2>/dev/null | grep -v '^#')
   [ -n "$_keys" ] || return 0
-  jq --arg k "$_keys" '.sftp.knownHosts = $k' "$CONFIG" > "$CONFIG.tmp" && mv "$CONFIG.tmp" "$CONFIG" || { rm -f "$CONFIG.tmp"; return 0; }
-  log "[sftp] pinned the server's host key"
-  load_config
+  _pinned="$CONFIG_SNAP.pinned"
+  if jq --arg k "$_keys" '.sftp.knownHosts = $k' "$CONFIG_SNAP" > "$_pinned" &&
+     save_sftp_pin "$_pinned" && mv -T "$_pinned" "$CONFIG_SNAP"; then
+    hash_config_snapshot
+    log "[sftp] pinned the server's host key"
+  fi
+  rm -f "$_pinned"
 }
 
 snapshot() {
@@ -243,13 +257,13 @@ remote_is_onion() {
   awk -v s="[$1]" 'BEGIN{f=0} $0==s{f=1;next} /^\[/{f=0} f && tolower($0) ~ /\.onion/{print "1"; exit}' "$RCONF" 2>/dev/null | grep -q 1
 }
 
-# Encrypt + upload the snapshot to every target (always-on local + externals).
-# Returns 0 only if ALL targets succeeded, so a failing external surfaces as an
-# error and gets retried (local on its own basically always succeeds). Records
-# each target's failure reason to $WORK/failures ("<name>: <reason>") so the
-# caller can build one specific status line instead of a generic "one or more
-# failed"; per-cycle chatter is intentionally NOT logged here (do_backup logs a
-# de-duplicated summary), or a failing target would flood the log every retry.
+upload_target_file() {
+  _extra=$(tls_flag "$1")
+  # shellcheck disable=SC2086
+  rclone --config "$RCONF" copyto "$2" "${1}_enc:$3" $RCLONE_FLAGS $_extra --ignore-times --log-level NOTICE
+}
+
+# Success requires both the snapshot and freshness marker at every target.
 ship() {
   _all_ok=0
   : > "$WORK/failures"
@@ -259,19 +273,12 @@ ship() {
       _all_ok=1
       continue
     fi
-    _extra=$(tls_flag "$_name")
-    # shellcheck disable=SC2086
-    _out=$(rclone --config "$RCONF" copyto "$SNAP" "${_name}_enc:$ENC_NAME" $RCLONE_FLAGS $_extra --log-level NOTICE 2>&1)
-    if [ $? -eq 0 ]; then
-      # Ship the freshness marker (encrypted) next to the snapshot. Used by
-      # restore to pick the newest target and detect a rolled-back one.
-      # shellcheck disable=SC2086
-      rclone --config "$RCONF" copyto "$WORK/wallet.meta" "${_name}_enc:$META_NAME" $RCLONE_FLAGS $_extra 2>/dev/null \
-        || log "[$_name] snapshot shipped but freshness marker failed"
-    else
-      printf '%s: %s\n' "$_name" "$(failure_reason "$_out")" >> "$WORK/failures"
-      _all_ok=1
+    if _out=$(upload_target_file "$_name" "$SNAP" "$ENC_NAME" 2>&1) &&
+       _out=$(upload_target_file "$_name" "$WORK/wallet.meta" "$META_NAME" 2>&1); then
+      continue
     fi
+    printf '%s: %s\n' "$_name" "$(failure_reason "$_out")" >> "$WORK/failures"
+    _all_ok=1
   done
   return $_all_ok
 }
@@ -282,64 +289,63 @@ do_backup() (
   flock -x 9 || { log "backup lock failed"; return 1; }
   [ -f "$DB" ] || { log "no db.sqlite yet (wallet not created)"; return 0; }
   [ -f "$MNEMONIC" ] || { log "no mnemonic; cannot derive backup key"; return 0; }
-  if ! snapshot; then log "snapshot failed"; state_set_str lastError "snapshot failed"; return 1; fi
+  trap 'rm -f "$SNAP"' EXIT
+  load_config
+  if ! snapshot; then log "snapshot failed"; record_error "snapshot failed"; return 1; fi
   # The prefix changes whenever the snapshot format does, so the first cycle
   # after an upgrade reships every copy in the new format.
   _hash="v2:$(sha256sum "$SNAP" | awk '{print $1}')"
-  load_config
   if [ "$1" != "force" ] && [ "$_hash" = "$(state_get lastHash)" ] \
-    && [ "$CONFIG_DIGEST" = "$(state_get lastSuccessConfigSha256)" ]; then
-    # Wallet and targets unchanged since the last successful backup — skip
-    # silently (barkd touches the DB periodically, so this is the common case).
-    rm -f "$SNAP"
+    && [ "$CONFIG_DIGEST" = "$(state_get lastSuccessConfigSha256)" ] \
+    && [ "$CONFIG_DIGEST" != "$(state_get lastErrorConfigSha256)" ]; then
     return 0
   fi
   # Never replace the targets' copies with a database that holds no wallet —
   # e.g. the bare schema barkd leaves when a restore found nothing to load.
   if [ "$(wallet_state "$SNAP")" != wallet ]; then
-    rm -f "$SNAP"
     log "db.sqlite holds no wallet; not overwriting the backups with it"
-    state_set_str lastError "The wallet database holds no wallet, so it was not backed up over the existing copies."
+    record_error "The wallet database holds no wallet, so it was not backed up over the existing copies."
     return 1
   fi
   build_conf || {
-    rm -f "$SNAP"
     log "wallet identity could not be derived"
-    state_set_str lastError "wallet identity could not be derived"
+    record_error "wallet identity could not be derived"
     return 1
   }
   # Generation = ship time. "Freshest = max gen" lets restore pick the newest
   # target and detect a rolled-back one (target gen < watermark).
   _gen=$(date +%s)
   if ! sqlite3 "$SNAP" "CREATE TABLE $GEN_TABLE(gen INTEGER NOT NULL); INSERT INTO $GEN_TABLE VALUES($_gen);" 2>/dev/null; then
-    rm -f "$SNAP"; log "snapshot could not be stamped"; state_set_str lastError "snapshot failed"; return 1
+    log "snapshot could not be stamped"; record_error "snapshot failed"; return 1
   fi
-  printf '{"gen":%s}\n' "$_gen" > "$WORK/wallet.meta"
+  if ! printf '{"gen":%s}\n' "$_gen" > "$WORK/wallet.meta"; then
+    record_error "freshness marker could not be prepared"
+    return 1
+  fi
   _prev_success=$(state_get lastSuccess)
   _prev_error=$(state_get lastError)
   if ship; then
-    state_merge --argjson s "$_gen" --arg h "$_hash" --arg c "$CONFIG_DIGEST" \
-      '. + {lastSuccess: $s, lastHash: $h, lastSuccessConfigSha256: $c} | del(.lastError)'
     # v2: every copy at or above this generation carries $GEN_TABLE.
-    printf '{"gen":%s,"v":2}\n' "$_gen" > "$WATERMARK"
+    if ! printf '{"gen":%s,"v":2}\n' "$_gen" > "$WATERMARK"; then
+      record_error "backup watermark could not be saved"
+      return 1
+    fi
+    state_merge --argjson s "$_gen" --arg h "$_hash" --arg c "$CONFIG_DIGEST" \
+      '. + {lastSuccess: $s, lastHash: $h, lastSuccessConfigSha256: $c} | del(.lastError, .lastErrorConfigSha256)' || return 1
     # Log on --once, first success, or recovery from failure only — not every
     # cycle barkd touches the DB, which would flood the log.
     if [ "$1" = force ] || [ -n "$_prev_error" ] || [ -z "$_prev_success" ]; then
       log "backup complete (gen=$_gen) — all targets ok"
     fi
   else
-    # One specific line naming each failing target and why (surfaced verbatim by
-    # the backup-status health check). A failing target isn't retired from
-    # lastHash, so it retries every cycle — de-dup the log so an unchanged
-    # failure is written once, not on every retry.
     _err=$(awk 'NR>1{printf "; "}{printf "%s",$0}' "$WORK/failures" 2>/dev/null)
     [ -n "$_err" ] || _err='one or more backup targets failed'
     if [ "$1" = force ] || [ "$_err" != "$_prev_error" ]; then
       log "backup targets failing — $_err"
     fi
-    state_set_str lastError "$_err"
+    record_error "$_err"
+    return 1
   fi
-  rm -f "$SNAP"
 ) 9>/data/backup-agent.lock
 
 clear_flag() { echo '{"pendingRestore":false}' > "$FLAGS"; }
@@ -352,7 +358,7 @@ hold_restore() {
   _msg="Restore is waiting for $_targets, which could not be consulted: another copy could be older and would then overwrite the newer one. Fix the target, or turn it off in Configure Continuous Backups if it is gone for good, then restart the service."
   # "sftp: hostkey" is the part utils.ts describes and the action re-pins on.
   [ "$_hostkey" = 0 ] || _msg="$_msg; sftp: hostkey"
-  state_set_str lastError "$_msg"
+  record_error "$_msg"
   exit 0
 }
 
@@ -383,6 +389,7 @@ do_restore() {
   fi
   log "restore pending: locating the freshest wallet snapshot"
   if [ ! -f "$MNEMONIC" ]; then log "no mnemonic restored; starting fresh"; clear_flag; exit 0; fi
+  load_config
   build_conf || { log "wallet identity could not be derived (will retry next start)"; exit 0; }
   _floor=$(marker_gen "$WATERMARK")
   _stamped=$(numor0 "$(jq -r '.v // 1' "$WATERMARK" 2>/dev/null || echo 1)")
@@ -445,7 +452,7 @@ do_restore() {
     # The restored watermark bounds every candidate, including fallback and undated copies.
     if [ "$_floor" -gt 0 ] && [ "$_g" -lt "$_floor" ]; then
       log "[$_label] snapshot generation $_g is below required $_floor (0 means unknown); refusing restore"
-      state_set_str lastError "No usable wallet snapshot meets the last known generation $_floor. Refused a stale or undated copy (gen=$_g) — replace/fix the target with a current copy, then restart. The wallet cannot start until a usable snapshot is restored; targets are left untouched."
+      record_error "No usable wallet snapshot meets the last known generation $_floor. Refused a stale or undated copy (gen=$_g) — replace/fix the target with a current copy, then restart. The wallet cannot start until a usable snapshot is restored; targets are left untouched."
       exit 0
     fi
     log "[$_label] pulling + decrypting snapshot (gen=$_g)..."
@@ -503,28 +510,21 @@ do_restore() {
 }
 
 # ---- watcher loop ----------------------------------------------------------
-SHOULD_EXIT=0
-cleanup() { SHOULD_EXIT=1; pkill -P $$ -f inotifywait 2>/dev/null; exit 0; }
-
 watch_loop() {
-  trap cleanup TERM INT
-  mkdir -p "$WORK"
+  trap 'exit 0' TERM INT
   log "started"
-  # The local backup is always on, so we always back up once a wallet exists —
-  # no config/enable gate. External targets (if any) are added by build_conf.
+  _seen=''
+  _idle=0
   while :; do
-    [ "$SHOULD_EXIT" = 1 ] && exit 0
-    if [ ! -f "$DB" ]; then sleep 5; continue; fi
-    sleep "$DEBOUNCE"
-    _cfg=$(sha256sum "$CONFIG" 2>/dev/null)
-    do_backup normal
-    # A save during the cycle fired no event anyone was waiting for.
-    [ "$(sha256sum "$CONFIG" 2>/dev/null)" = "$_cfg" ] || continue
-    # Block until the DB or the target settings change, or the backstop timer
-    # fires; do_backup no-ops if neither changed since the last success.
-    inotifywait -q -t "$BACKSTOP" -e modify,move_self,close_write,moved_to \
-      --include '^(/data/\.bark/db\.sqlite|/data/backup-config\.json)$' "$DB" /data >/dev/null 2>&1
-    [ "$SHOULD_EXIT" = 1 ] && exit 0
+    _current=$(stat -c '%n:%d:%i:%s:%y:%z' "$DB" "$MNEMONIC" "$CONFIG" 2>/dev/null)
+    if [ "$_current" != "$_seen" ] || [ "$_idle" -ge "$BACKSTOP" ]; then
+      # The next poll must detect saves made during this attempt.
+      _seen=$_current
+      _idle=0
+      if [ -f "$DB" ] && [ -f "$MNEMONIC" ]; then do_backup normal; fi
+    fi
+    sleep "$POLL_INTERVAL"
+    _idle=$((_idle + POLL_INTERVAL))
   done
 }
 
