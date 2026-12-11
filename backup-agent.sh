@@ -36,6 +36,7 @@ LOCAL_REMOTE="local:/data/local-backups"
 WORK=/tmp/bark-backup
 SNAP="$WORK/snap.sqlite"
 RCONF="$WORK/rclone.conf"
+CONFIG_SNAP="$WORK/config.json"
 KNOWN_HOSTS="$WORK/known_hosts"
 ENC_NAME=wallet.db         # logical object name inside each crypt remote
 META_NAME=wallet.meta      # per-target freshness marker (encrypted alongside)
@@ -43,6 +44,7 @@ META_NAME=wallet.meta      # per-target freshness marker (encrypted alongside)
 # onto an older snapshot cannot pass it off as current. Dropped on restore.
 GEN_TABLE=startos_backup_gen
 WALLET_ID=''               # this wallet's folder on every external target
+CONFIG_DIGEST=''
 
 BACKSTOP=300        # seconds; unconditional snapshot cadence (catches silent
                     # on-chain mutations and inotify gaps)
@@ -62,11 +64,17 @@ state_merge() {
   printf '%s' "$_cur" | jq "$@" > "$_tmp" 2>/dev/null && mv "$_tmp" "$STATE" || rm -f "$_tmp"
 }
 state_set_str() { state_merge --arg v "$2" ". + {\"$1\": \$v}"; }
-state_set_num() { state_merge --argjson v "$2" ". + {\"$1\": \$v}"; }
-state_clear()   { state_merge "del(.$1)"; }
 state_get() { jq -r ".$1 // empty" "$STATE" 2>/dev/null || true; }
 
-cfg() { jq -r "$1" "$CONFIG" 2>/dev/null; }
+# One copy of $CONFIG per run, so the digest names the settings actually used.
+# The backup-status health check compares it with a hash of the current file.
+load_config() {
+  mkdir -p "$WORK"
+  CONFIG_DIGEST=''
+  cp "$CONFIG" "$CONFIG_SNAP" 2>/dev/null || { : > "$CONFIG_SNAP"; return 0; }
+  CONFIG_DIGEST=$(sha256sum "$CONFIG_SNAP" | awk '{print $1}')
+}
+cfg() { jq -r "$1" "$CONFIG_SNAP" 2>/dev/null; }
 # Each ENABLED external target's provider name; a folder path may hold spaces,
 # so loops iterate these names and read the path with target_path.
 externals() {
@@ -155,7 +163,8 @@ EOF
 # obscured HERE with `rclone obscure` — the only format rclone accepts — so the
 # TS side never round-trips through an obscure/reveal heuristic.
 build_conf() {
-  mkdir -p "$WORK"
+  load_config
+  [ "$(cfg '.sftp.enabled // false')" = true ] && pin_sftp_host_key
   wallet_id || return 1
   # Always-on local backend (no credentials).
   printf '[local]\ntype = local\n' > "$RCONF"
@@ -172,7 +181,6 @@ build_conf() {
       "$(cfg '.nextcloud.url // empty')" "$(cfg '.nextcloud.user // empty')" "$(rclone obscure "$(cfg '.nextcloud.pass // empty')")" >> "$RCONF"
   fi
   if [ "$(cfg '.sftp.enabled // false')" = true ]; then
-    pin_sftp_host_key
     cfg '.sftp.knownHosts // empty' > "$KNOWN_HOSTS"
     {
       printf '\n[sftp]\ntype = sftp\nhost = %s\nuser = %s\nkey_use_agent = false\nport = %s\nset_modtime = false\nknown_hosts_file = %s\n' \
@@ -204,8 +212,9 @@ pin_sftp_host_key() {
   [ -z "$(cfg '.sftp.knownHosts // empty')" ] || return 0
   _keys=$(ssh-keyscan -T 10 -p "$(cfg '.sftp.port // "22"')" "$(cfg '.sftp.host // empty')" 2>/dev/null | grep -v '^#')
   [ -n "$_keys" ] || return 0
-  jq --arg k "$_keys" '.sftp.knownHosts = $k' "$CONFIG" > "$CONFIG.tmp" && mv "$CONFIG.tmp" "$CONFIG" || rm -f "$CONFIG.tmp"
+  jq --arg k "$_keys" '.sftp.knownHosts = $k' "$CONFIG" > "$CONFIG.tmp" && mv "$CONFIG.tmp" "$CONFIG" || { rm -f "$CONFIG.tmp"; return 0; }
   log "[sftp] pinned the server's host key"
+  load_config
 }
 
 snapshot() {
@@ -277,9 +286,11 @@ do_backup() (
   # The prefix changes whenever the snapshot format does, so the first cycle
   # after an upgrade reships every copy in the new format.
   _hash="v2:$(sha256sum "$SNAP" | awk '{print $1}')"
-  if [ "$1" != "force" ] && [ "$_hash" = "$(state_get lastHash)" ]; then
-    # Unchanged since the last successful backup — skip silently (barkd touches
-    # the DB periodically, so this is the common case; logging it spams).
+  load_config
+  if [ "$1" != "force" ] && [ "$_hash" = "$(state_get lastHash)" ] \
+    && [ "$CONFIG_DIGEST" = "$(state_get lastSuccessConfigSha256)" ]; then
+    # Wallet and targets unchanged since the last successful backup — skip
+    # silently (barkd touches the DB periodically, so this is the common case).
     rm -f "$SNAP"
     return 0
   fi
@@ -307,9 +318,8 @@ do_backup() (
   _prev_success=$(state_get lastSuccess)
   _prev_error=$(state_get lastError)
   if ship; then
-    state_set_num lastSuccess "$_gen"
-    state_set_str lastHash "$_hash"
-    state_clear lastError
+    state_merge --argjson s "$_gen" --arg h "$_hash" --arg c "$CONFIG_DIGEST" \
+      '. + {lastSuccess: $s, lastHash: $h, lastSuccessConfigSha256: $c} | del(.lastError)'
     # v2: every copy at or above this generation carries $GEN_TABLE.
     printf '{"gen":%s,"v":2}\n' "$_gen" > "$WATERMARK"
     # Log on --once, first success, or recovery from failure only — not every
@@ -505,12 +515,16 @@ watch_loop() {
   while :; do
     [ "$SHOULD_EXIT" = 1 ] && exit 0
     if [ ! -f "$DB" ]; then sleep 5; continue; fi
-    # Block until the DB changes or the backstop timer fires; either way we
-    # fall through to do_backup, which no-ops if the snapshot hash is unchanged.
-    inotifywait -q -t "$BACKSTOP" -e modify,move_self,close_write "$DB" >/dev/null 2>&1
-    [ "$SHOULD_EXIT" = 1 ] && exit 0
     sleep "$DEBOUNCE"
+    _cfg=$(sha256sum "$CONFIG" 2>/dev/null)
     do_backup normal
+    # A save during the cycle fired no event anyone was waiting for.
+    [ "$(sha256sum "$CONFIG" 2>/dev/null)" = "$_cfg" ] || continue
+    # Block until the DB or the target settings change, or the backstop timer
+    # fires; do_backup no-ops if neither changed since the last success.
+    inotifywait -q -t "$BACKSTOP" -e modify,move_self,close_write,moved_to \
+      --include '^(/data/\.bark/db\.sqlite|/data/backup-config\.json)$' "$DB" /data >/dev/null 2>&1
+    [ "$SHOULD_EXIT" = 1 ] && exit 0
   done
 }
 

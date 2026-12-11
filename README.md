@@ -170,11 +170,11 @@ A continuous backup is the encrypted wallet snapshot the agent keeps current on 
 - **An SFTP server's host key is pinned** (`sftp.knownHosts`, in `backup-config.json` and so in the StartOS backup). Saving the target scans the key and shows its fingerprint; a target saved before keys were pinned is pinned by the agent on its first connection. A different key afterwards fails that target as `sftp: hostkey`, at backup and at restore, and nothing is sent to it. Saving the target again re-scans when the host or port changed or that failure is current, which is how a rebuilt server's new key is accepted.
 - **An SFTP folder path is resolved against the directory the server starts the login in** — the home directory on a stock OpenSSH server, the top of a share or of the chroot on a NAS or a chrooted account — which rclone reads from the server on connect.
 - **A Nextcloud address is completed to `/remote.php/dav/files/USER/`**, where Nextcloud serves a user's files over WebDAV — a bare server address, the `/remote.php/dav/` interface the StartOS Nextcloud package exports, or `/remote.php/webdav` all become that, while an address already naming `/dav/files/` is kept as pasted.
-- **What to do next:** run Back Up Now to confirm the target works, then take a StartOS backup — the config is the pointer a restore needs.
+- **What to do next:** wait for the Continuous Backup health check to report the new backup, then take a StartOS backup — the config is the pointer a restore needs.
 
 ### Back Up Now — Continuous Backups group
 
-Forces an immediate snapshot and upload. Run it to verify a newly configured target.
+Forces an immediate snapshot and upload, even when neither the wallet nor the target settings changed since the last one.
 
 - **When to run it:** only while the service is running.
 - **Confirmation:** asked for before it runs.
@@ -226,7 +226,7 @@ A StartOS backup is point-in-time and stops the service, so it cannot capture a 
 
 So the two halves are split:
 
-- **The backup agent ships the database continuously**, encrypted with a key derived from the seed, to every enabled target — plus, always, to an on-box local copy. It snapshots on change with a periodic backstop. On an external target the snapshot and its freshness marker sit at `<folder>/<wallet id>/`, the wallet id being an HMAC of the mnemonic, so wallets that share an account stay apart and the name tells the target nothing; the local copy stays at `/data/local-backups`. It never ships a database that holds no wallet, so a failed restore cannot overwrite the good copies. Each snapshot carries its own generation in a `startos_backup_gen` table; restore rejects a stamped snapshot older than the marker ranking it.
+- **The backup agent ships the database continuously**, encrypted with a key derived from the seed, to every enabled target — plus, always, to an on-box local copy. It snapshots on start, when the database or `backup-config.json` changes, and on a periodic backstop, and ships unless both are unchanged since the last success — so saving a target sends it a copy straight away. Until that copy lands, the health check reports `loading` and names the targets. On an external target the snapshot and its freshness marker sit at `<folder>/<wallet id>/`, the wallet id being an HMAC of the mnemonic, so wallets that share an account stay apart and the name tells the target nothing; the local copy stays at `/data/local-backups`. It never ships a database that holds no wallet, so a failed restore cannot overwrite the good copies. Each snapshot carries its own generation in a `startos_backup_gen` table; restore rejects a stamped snapshot older than the marker ranking it.
 - **The StartOS backup keeps the small, static remainder**: the seed, the bearer token, the login password, the backup configuration, the freshness watermark, and the local snapshots.
 
 Excluded from the StartOS backup: the database and its journals, the backup status file, `barkd`'s debug log, and the session secret — the last so that a restore regenerates it and forces a clean re-login.

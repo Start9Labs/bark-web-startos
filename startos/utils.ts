@@ -46,6 +46,21 @@ export const backupStateSubpath = '.bark/.backup-state.json' // /data/.bark/.bac
 export const backupAgentScript = '/usr/local/bin/backup-agent.sh'
 export const backupFolderDefault = 'bark-backups'
 
+// External storage targets. The always-on local backup is handled by the agent,
+// not configured.
+export const VALID_PROVIDERS = [
+  'gdrive',
+  'dropbox',
+  'nextcloud',
+  'sftp',
+] as const
+export const PROVIDER_NAMES = {
+  gdrive: 'Google Drive',
+  dropbox: 'Dropbox',
+  nextcloud: 'Nextcloud',
+  sftp: 'SFTP',
+}
+
 // backup-agent.sh joins one "<target>: <reason>" per failing target with "; ".
 // A refused sign-in or a changed SFTP host key never clears on its own.
 export const needsUser = (error: string | null | undefined) =>

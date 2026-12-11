@@ -1,4 +1,9 @@
-import { backupConfigJson } from './fileModels/backupConfig.json'
+import { createHash } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import {
+  backupConfigJson,
+  backupConfigShape,
+} from './fileModels/backupConfig.json'
 import { backupStateJson } from './fileModels/backupState.json'
 import { startupFlagsJson } from './fileModels/startupFlags.json'
 import { uiPasswordFile } from './fileModels/uiPassword'
@@ -14,9 +19,11 @@ import {
   chainSource,
   describeBackupError,
   needsUser,
+  PROVIDER_NAMES,
   uiPasswordPath,
   uiSessionSecretPath,
   uiPort,
+  VALID_PROVIDERS,
   walletDataPath,
   walletDir,
 } from './utils'
@@ -181,30 +188,28 @@ export const main = sdk.setupMain(async ({ effects }) => {
       ready: {
         display: i18n('Continuous Backup'),
         fn: async () => {
-          const cfg = await backupConfigJson
+          const st = await backupStateJson
             .read()
             .once()
+            .catch(() => null)
+          // The target list and the digest must come from the same bytes.
+          const config = await readFile(backupConfigJson.path)
+            .then((raw) => ({
+              cfg: backupConfigShape.parse(JSON.parse(raw.toString())),
+              digest: createHash('sha256').update(raw).digest('hex'),
+            }))
             .catch(() => null)
           // A local backup always runs, but recovering it depends on a manual
           // StartOS backup, so it's likely stale when you need it. Only an
           // off-box target stays current — no external target => failing.
-          const anyExternal = [
-            cfg?.gdrive,
-            cfg?.dropbox,
-            cfg?.nextcloud,
-            cfg?.sftp,
-          ].some((t) => t?.enabled)
-          if (!anyExternal)
+          const enabled = VALID_PROVIDERS.filter((p) => config?.cfg[p]?.enabled)
+          if (!enabled.length)
             return {
               result: 'failure',
               message: i18n(
                 'No external target. The continuous backup stays on this server only, recoverable only from a StartOS backup you take manually — likely stale when you need it, risking Ark/Lightning funds received or moved since. Add an external target under Actions → Continuous Backups.',
               ),
             }
-          const st = await backupStateJson
-            .read()
-            .once()
-            .catch(() => null)
           const restoring = await startupFlagsJson
             .read((f) => f.pendingRestore)
             .once()
@@ -223,13 +228,24 @@ export const main = sdk.setupMain(async ({ effects }) => {
           const now = Math.floor(Date.now() / 1000)
           if (st?.lastSuccess) {
             const age = now - st.lastSuccess
-            if (st.lastError && (age > 1800 || needsUser(st.lastError)))
+            const shipped = config?.digest === st.lastSuccessConfigSha256
+            if (
+              st.lastError &&
+              (age > 1800 || !shipped || needsUser(st.lastError))
+            )
               return {
                 result: 'failure',
                 message: i18n(
                   'Backups are failing — last success ${age} ago: ${error}',
                   { age: ago(age), error: describeBackupError(st.lastError) },
                 ),
+              }
+            if (!shipped)
+              return {
+                result: 'loading',
+                message: i18n('Copying the wallet backup to ${targets}…', {
+                  targets: enabled.map((p) => PROVIDER_NAMES[p]).join(', '),
+                }),
               }
             return {
               result: 'success',

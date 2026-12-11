@@ -8,6 +8,7 @@ export const backupStateShape = z.looseObject({
   lastSuccess: z.number().nullable().catch(null),
   lastError: z.string().nullable().catch(null),
   lastHash: z.string().nullable().catch(null),
+  lastSuccessConfigSha256: z.string().nullable().catch(null),
 })
 
 export type BackupStateJson = z.infer<typeof backupStateShape>
