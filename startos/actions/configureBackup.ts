@@ -251,11 +251,12 @@ function normalizeKeyPem(keyInput: string): string {
   return out.join('\n').replace(/\n/g, '\\n')
 }
 
-function refreshOf(tok?: string | null): string {
+function refreshOf(tok?: string | null): string | null {
   try {
-    return JSON.parse(tok || '{}').refresh_token || ''
+    const refresh = JSON.parse(tok || '{}')?.refresh_token
+    return typeof refresh === 'string' ? refresh || null : null
   } catch {
-    return ''
+    return null
   }
 }
 
@@ -344,13 +345,13 @@ const gdriveFields = {
     description: i18n(
       'From Google Cloud Console (Drive API, Desktop app). Publish the app before signing in, or Google ends the sign-in after 7 days. Publishing needs a home page, a privacy policy link and an authorized domain under Branding, and no logo.',
     ),
-    default: '',
+    default: null,
     required: false,
   }),
   'gdrive-client-secret': sdk.Value.text({
     name: i18n('OAuth Client Secret'),
     description: i18n('From Google Cloud Console.'),
-    default: '',
+    default: null,
     masked: true,
     required: false,
   }),
@@ -359,7 +360,7 @@ const gdriveFields = {
     description: i18n(
       'From the Google OAuth redirect (the code= value or the full URL).',
     ),
-    default: '',
+    default: null,
     masked: true,
     required: false,
   }),
@@ -368,7 +369,7 @@ const gdriveFields = {
     description: i18n(
       'Shows the saved token. Paste a different one to replace it; a new Authorization Code takes precedence.',
     ),
-    default: '',
+    default: null,
     masked: true,
     required: false,
   }),
@@ -384,13 +385,13 @@ const dropboxFields = {
   'dropbox-client-id': sdk.Value.text({
     name: i18n('App Key'),
     description: i18n('From the Dropbox App Console.'),
-    default: '',
+    default: null,
     required: false,
   }),
   'dropbox-client-secret': sdk.Value.text({
     name: i18n('App Secret'),
     description: i18n('From the Dropbox App Console.'),
-    default: '',
+    default: null,
     masked: true,
     required: false,
   }),
@@ -399,7 +400,7 @@ const dropboxFields = {
     description: i18n(
       'The code Dropbox shows after you approve the app, not a "Generated access token".',
     ),
-    default: '',
+    default: null,
     masked: true,
     required: false,
   }),
@@ -408,7 +409,7 @@ const dropboxFields = {
     description: i18n(
       'Shows the saved token. Paste a different one to replace it; a new Authorization Code takes precedence.',
     ),
-    default: '',
+    default: null,
     masked: true,
     required: false,
   }),
@@ -426,19 +427,19 @@ const nextcloudFields = {
     description: i18n(
       'The address you open Nextcloud at, such as https://cloud.example.com. Its WebDAV address works too.',
     ),
-    default: '',
+    default: null,
     required: false,
   }),
   'nextcloud-user': sdk.Value.text({
     name: i18n('Username'),
     description: null,
-    default: '',
+    default: null,
     required: false,
   }),
   'nextcloud-pass': sdk.Value.text({
     name: i18n('Password'),
     description: i18n('An app password (Settings → Security).'),
-    default: '',
+    default: null,
     masked: true,
     required: false,
   }),
@@ -471,19 +472,19 @@ const sftpFields = {
           'sftp-host': sdk.Value.text({
             name: i18n('Host'),
             description: i18n('Hostname or IP of the SFTP server.'),
-            default: '',
+            default: null,
             required: false,
           }),
           'sftp-user': sdk.Value.text({
             name: i18n('Username'),
             description: null,
-            default: '',
+            default: null,
             required: false,
           }),
           'sftp-pass': sdk.Value.text({
             name: i18n('Password'),
             description: null,
-            default: '',
+            default: null,
             masked: true,
             required: false,
           }),
@@ -509,13 +510,13 @@ const sftpFields = {
           'sftp-host': sdk.Value.text({
             name: i18n('Host'),
             description: i18n('Hostname or IP of the SFTP server.'),
-            default: '',
+            default: null,
             required: false,
           }),
           'sftp-user': sdk.Value.text({
             name: i18n('Username'),
             description: null,
-            default: '',
+            default: null,
             required: false,
           }),
           'sftp-key': sdk.Value.text({
@@ -523,7 +524,7 @@ const sftpFields = {
             description: i18n(
               'The full OpenSSH private key, including the BEGIN and END lines. A key protected by a passphrase is not supported.',
             ),
-            default: '',
+            default: null,
             required: false,
             masked: false,
             patterns: [
@@ -602,55 +603,52 @@ export const configureBackup = sdk.Action.withInput(
     ),
   }),
 
-  // Prefill the form from the structured config. Passwords / auth codes are left
-  // blank (they round-trip as "unchanged" and the handler keeps the stored
-  // value); everything else shows its saved value.
+  // Prefill must pass SDK validation without browser normalization.
   async ({ effects }) => {
-    const cfg = (await backupConfigJson
+    const cfg = await backupConfigJson
       .read()
       .once()
-      .catch(() => null)) as any
-    const g = cfg?.gdrive || {}
-    const d = cfg?.dropbox || {}
-    const n = cfg?.nextcloud || {}
-    const s = cfg?.sftp || {}
+      .catch(() => null)
+    const g = cfg?.gdrive
+    const d = cfg?.dropbox
+    const n = cfg?.nextcloud
+    const s = cfg?.sftp
+    const authType = s?.authType ?? 'password'
     return {
       gdrive: {
-        enabled: !!g.enabled,
-        'gdrive-client-id': g.clientId || '',
-        'gdrive-client-secret': g.clientSecret || '',
-        'gdrive-auth-code': '',
-        'gdrive-refresh-token': refreshOf(g.token),
-        'gdrive-path': g.path || backupFolderDefault,
+        enabled: !!g?.enabled,
+        'gdrive-client-id': g?.clientId || null,
+        'gdrive-client-secret': g?.clientSecret || null,
+        'gdrive-auth-code': null,
+        'gdrive-refresh-token': refreshOf(g?.token),
+        'gdrive-path': g?.path || backupFolderDefault,
       },
       dropbox: {
-        enabled: !!d.enabled,
-        'dropbox-client-id': d.clientId || '',
-        'dropbox-client-secret': d.clientSecret || '',
-        'dropbox-auth-code': '',
-        'dropbox-refresh-token': refreshOf(d.token),
-        'dropbox-path': d.path || backupFolderDefault,
+        enabled: !!d?.enabled,
+        'dropbox-client-id': d?.clientId || null,
+        'dropbox-client-secret': d?.clientSecret || null,
+        'dropbox-auth-code': null,
+        'dropbox-refresh-token': refreshOf(d?.token),
+        'dropbox-path': d?.path || backupFolderDefault,
       },
       nextcloud: {
-        enabled: !!n.enabled,
-        'nextcloud-url': n.url || '',
-        'nextcloud-user': n.user || '',
-        'nextcloud-pass': '',
-        'nextcloud-insecure-tls': !!n.insecureTls,
-        'nextcloud-path': n.path || backupFolderDefault,
+        enabled: !!n?.enabled,
+        'nextcloud-url': n?.url || null,
+        'nextcloud-user': n?.user || null,
+        'nextcloud-pass': null,
+        'nextcloud-insecure-tls': !!n?.insecureTls,
+        'nextcloud-path': n?.path || backupFolderDefault,
       },
       sftp: {
-        enabled: !!s.enabled,
+        enabled: !!s?.enabled,
         auth: {
-          selection: s.authType === 'key' ? 'key' : 'password',
+          selection: authType,
           value: {
-            'sftp-host': s.host || '',
-            'sftp-user': s.user || '',
-            'sftp-port': s.port || '22',
-            'sftp-path': s.path || backupFolderDefault,
-            ...(s.authType === 'key'
-              ? { 'sftp-key': '' }
-              : { 'sftp-pass': '' }),
+            'sftp-host': s?.host || null,
+            'sftp-user': s?.user || null,
+            'sftp-port': s?.port || '22',
+            'sftp-path': s?.path || backupFolderDefault,
+            [authType === 'key' ? 'sftp-key' : 'sftp-pass']: null,
           },
         },
       },
