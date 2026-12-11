@@ -4,7 +4,8 @@ export const uiPort = 8080
 export const apiPort = 4001
 export const barkdPort = 4000
 
-export const walletDir = '/data/.bark'
+const walletSubpath = '.bark'
+export const walletDir = `/data/${walletSubpath}`
 // Display-only path shown in the wallet's backup-reminder UI; must match walletDir.
 export const walletDataPath = `${walletDir}/`
 // UI-auth files live at the volume ROOT, not inside walletDir. barkd treats its
@@ -17,8 +18,10 @@ export const uiSessionSecretPath = `/data/ui_session_secret`
 
 // Continuous-backup paths. The shell agent (backup-agent.sh) hardcodes the
 // matching absolute paths — keep the two in sync.
-export const walletDb = `${walletDir}/db.sqlite`
-export const mnemonicPath = `${walletDir}/mnemonic`
+export const walletDbSubpath = `${walletSubpath}/db.sqlite`
+export const mnemonicSubpath = `${walletSubpath}/mnemonic`
+export const walletDb = `/data/${walletDbSubpath}`
+export const mnemonicPath = `/data/${mnemonicSubpath}`
 
 // barkd's own debug log. From bark 0.6.2 the file logger shares the terminal
 // logger's level (Info by default, raised by BARK_LOG), and --no-logfile turns
@@ -42,24 +45,21 @@ done
 `
 export const backupConfigSubpath = 'backup-config.json' // /data/backup-config.json
 export const startupFlagsSubpath = 'startupFlags.json' // /data/startupFlags.json
-export const backupStateSubpath = '.bark/.backup-state.json' // /data/.bark/.backup-state.json
+export const backupStateSubpath = `${walletSubpath}/.backup-state.json`
+export const backupStateTempSubpath = '.backup-state.json.tmp'
 export const backupAgentScript = '/usr/local/bin/backup-agent.sh'
 export const backupFolderDefault = 'bark-backups'
 
 // External storage targets. The always-on local backup is handled by the agent,
 // not configured.
-export const VALID_PROVIDERS = [
-  'gdrive',
-  'dropbox',
-  'nextcloud',
-  'sftp',
-] as const
 export const PROVIDER_NAMES = {
   gdrive: 'Google Drive',
   dropbox: 'Dropbox',
   nextcloud: 'Nextcloud',
   sftp: 'SFTP',
 }
+type BackupProvider = keyof typeof PROVIDER_NAMES
+export const VALID_PROVIDERS = Object.keys(PROVIDER_NAMES) as BackupProvider[]
 
 // backup-agent.sh joins one "<target>: <reason>" per failing target with "; ".
 // A refused sign-in or a changed SFTP host key never clears on its own.
