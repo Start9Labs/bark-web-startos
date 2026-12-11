@@ -1,10 +1,7 @@
 import { i18n } from '../i18n'
 import { sdk } from '../sdk'
-import { backupAgentScript } from '../utils'
+import { backupAgentScript, describeBackupError } from '../utils'
 
-// Trigger one backup cycle immediately, independent of the watcher debounce —
-// useful to verify a freshly-configured target works. Always ships at least to
-// the always-on local backup, plus any configured external targets.
 export const backupNow = sdk.Action.withoutInput(
   'backup-now',
 
@@ -36,7 +33,25 @@ export const backupNow = sdk.Action.withoutInput(
         sub.exec(['sh', backupAgentScript, '--once'], { timeout: null }),
     )
 
+    if (res.exitCode === 4)
+      throw new Error(
+        i18n(
+          'A restore is waiting, so nothing was backed up. The Continuous Backup health check says what it is waiting for.',
+        ),
+      )
+    if (res.exitCode === 3)
+      throw new Error(i18n('There is no wallet to back up yet.'))
     if (res.exitCode !== 0) {
+      // backup-agent.sh logs this line for the run's own target failures.
+      const error = String(res.stderr).match(
+        /backup targets failing — (.+)$/m,
+      )?.[1]
+      if (error)
+        throw new Error(
+          i18n('The backup failed: ${error}', {
+            error: describeBackupError(error),
+          }),
+        )
       throw new Error(
         i18n('Backup run failed (exit ${code}): ${output}', {
           code: String(res.exitCode),
@@ -48,9 +63,7 @@ export const backupNow = sdk.Action.withoutInput(
     return {
       version: '1',
       title: i18n('Backup Triggered'),
-      message: i18n(
-        'A backup run completed. Check the service logs for per-target upload results.',
-      ),
+      message: i18n('Every target now holds a current copy of the wallet.'),
       result: null,
     }
   },

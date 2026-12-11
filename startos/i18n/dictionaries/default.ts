@@ -31,7 +31,7 @@ const dict = {
   'Uploads a fresh encrypted snapshot of the wallet database to the local backup and every enabled external target, replacing the copy each one holds.': 18,
   'Backup run failed (exit ${code}): ${output}': 19,
   'Backup Triggered': 20,
-  'A backup run completed. Check the service logs for per-target upload results.': 21,
+  'Every target now holds a current copy of the wallet.': 21,
 
   // actions/configureBackup.ts
   '${label}: .onion (Tor) targets are not supported in this version. Use a clearnet address.': 22,
@@ -113,6 +113,9 @@ const dict = {
   'Backup has not succeeded yet: ${error}': 90,
   'No backup has run yet — backups happen automatically once your wallet has activity.': 91,
   'Copying the wallet backup to ${targets}…': 107,
+  'The backup failed: ${error}': 108,
+  'There is no wallet to back up yet.': 109,
+  'A restore is waiting, so nothing was backed up. The Continuous Backup health check says what it is waiting for.': 110,
 
   // utils.ts
   'Nextcloud: that is not a valid address.': 92,

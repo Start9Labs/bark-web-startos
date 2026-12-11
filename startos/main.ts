@@ -44,18 +44,7 @@ async function continuousBackupStatus(): Promise<healthFns.HealthCheckResult> {
     .catch(() => null)
   const saved = await readBackupConfigSnapshot()
   const enabled = VALID_PROVIDERS.filter((p) => saved?.config[p]?.enabled)
-  // A local backup always runs, but recovering it depends on a manual
-  // StartOS backup, so it's likely stale when you need it. Only an
-  // off-box target stays current — no external target => failing.
-  if (!saved || !enabled.length)
-    return {
-      result: 'failure',
-      message: i18n(
-        'No external target. The continuous backup stays on this server only, recoverable only from a StartOS backup you take manually — likely stale when you need it, risking Ark/Lightning funds received or moved since. Add an external target under Actions → Continuous Backups.',
-      ),
-    }
-
-  const error = backupErrorForConfig(state, saved.digest)
+  const error = saved ? backupErrorForConfig(state, saved.digest) : null
   const restoring = await startupFlagsJson
     .read((f) => f.pendingRestore)
     .once()
@@ -72,19 +61,35 @@ async function continuousBackupStatus(): Promise<healthFns.HealthCheckResult> {
           ),
     }
 
+  // A local backup always runs, but recovering it depends on a manual
+  // StartOS backup, so it's likely stale when you need it. Only an
+  // off-box target stays current — no external target => failing.
+  if (!saved || !enabled.length)
+    return {
+      result: 'failure',
+      message: i18n(
+        'No external target. The continuous backup stays on this server only, recoverable only from a StartOS backup you take manually — likely stale when you need it, risking Ark/Lightning funds received or moved since. Add an external target under Actions → Continuous Backups.',
+      ),
+    }
+
   const age =
     state?.lastSuccess != null && state.lastSuccessConfigSha256 === saved.digest
       ? Math.floor(Date.now() / 1000) - state.lastSuccess
       : null
   if (error && (age === null || age > 1800 || needsUser(error))) {
     const detail = describeBackupError(error)
+    // A success under earlier settings still dates the newest copy.
+    const since =
+      state?.lastSuccess != null
+        ? Math.floor(Date.now() / 1000) - state.lastSuccess
+        : null
     return {
       result: 'failure',
       message:
-        age === null
+        since === null
           ? i18n('Backup has not succeeded yet: ${error}', { error: detail })
           : i18n('Backups are failing — last success ${age} ago: ${error}', {
-              age: ago(age),
+              age: ago(since),
               error: detail,
             }),
     }

@@ -178,7 +178,7 @@ Forces an immediate snapshot and upload, even when neither the wallet nor the ta
 
 - **When to run it:** only while the service is running.
 - **Confirmation:** asked for before it runs.
-- **What it changes:** ships a snapshot to every enabled target and updates the backup state.
+- **What it changes:** ships a snapshot to every enabled target and updates the backup state. If any target fails, the action fails and names each failing target and why. It copies nothing, and says so, while a restore is waiting or before a wallet exists.
 - **Repeat safety:** idempotent. It waits for an in-flight automatic backup before taking its snapshot.
 
 ## Tasks

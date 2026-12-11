@@ -63,6 +63,8 @@ state_merge() {
   }
 }
 state_get() { jq -r ".$1 // empty" "$STATE" 2>/dev/null || true; }
+clear_error() { state_merge 'del(.lastError, .lastErrorConfigSha256)'; }
+restore_pending() { [ "$(jq -r '.pendingRestore // false' "$FLAGS" 2>/dev/null)" = true ]; }
 record_error() {
   state_merge --arg error "$1" --arg config "$CONFIG_DIGEST" \
     '. + { lastError: $error, lastErrorConfigSha256: $config }'
@@ -283,12 +285,20 @@ ship() {
   return $_all_ok
 }
 
-# One backup cycle. Pass "force" to bypass the unchanged-hash skip.
+# One backup cycle. Pass "force" to bypass the unchanged-hash skip; a forced
+# cycle that copies nothing exits 4 while a restore waits, 3 with no wallet.
 do_backup() (
   # The watcher and Back Up Now share this lock across subcontainers.
   flock -x 9 || { log "backup lock failed"; return 1; }
-  [ -f "$DB" ] || { log "no db.sqlite yet (wallet not created)"; return 0; }
-  [ -f "$MNEMONIC" ] || { log "no mnemonic; cannot derive backup key"; return 0; }
+  # A held restore's reason stays on record until the next restore attempt.
+  if restore_pending; then
+    [ "$1" = force ] || return 0
+    log "a restore is waiting; nothing backed up"; return 4
+  fi
+  if [ ! -f "$DB" ] || [ ! -f "$MNEMONIC" ]; then
+    [ "$1" = force ] || return 0
+    log "no wallet yet; nothing to back up"; return 3
+  fi
   trap 'rm -f "$SNAP"' EXIT
   load_config
   if ! snapshot; then log "snapshot failed"; record_error "snapshot failed"; return 1; fi
@@ -355,7 +365,7 @@ hold_restore() {
   _targets=$1
   _hostkey=$2
   log "restore waiting: $_targets could not be consulted (will retry next start)"
-  _msg="Restore is waiting for $_targets, which could not be consulted: another copy could be older and would then overwrite the newer one. Fix the target, or turn it off in Configure Continuous Backups if it is gone for good, then restart the service."
+  _msg="$_targets could not be consulted: another copy could be older and would then overwrite the newer one. Fix the target, or turn it off in Configure Continuous Backups if it is gone for good, then restart the service."
   # "sftp: hostkey" is the part utils.ts describes and the action re-pins on.
   [ "$_hostkey" = 0 ] || _msg="$_msg; sftp: hostkey"
   record_error "$_msg"
@@ -441,7 +451,7 @@ do_restore() {
     hold_restore "$_down" "$_hostkey"
   fi
   if [ ! -s "$WORK/gens" ]; then
-    log "no copies found (will retry next start)"; exit 0
+    log "no copies found (will retry next start)"; clear_error; exit 0
   fi
   sort -rn "$WORK/gens" > "$WORK/gens.sorted"
 
@@ -495,9 +505,15 @@ do_restore() {
         rm -rf "$WALLET_DIR/db.sqlite.restored"
         continue
       fi
-      mv "$WALLET_DIR/db.sqlite.restored" "$DB"
+      if ! mv "$WALLET_DIR/db.sqlite.restored" "$DB"; then
+        rm -rf "$WALLET_DIR/db.sqlite.restored"
+        log "[$_label] the restored snapshot could not be put in place (will retry next start)"
+        record_error "The restored wallet could not be saved on this server. Check its free space, then restart the service."
+        exit 0
+      fi
       printf '{"gen":%s,"v":%s}\n' "$_own" "$_stamped" > "$WATERMARK"
       clear_flag
+      clear_error
       log "[$_label] restored db.sqlite from snapshot (gen=$_own)"
       exit 0
     fi
@@ -506,20 +522,23 @@ do_restore() {
   done < "$WORK/gens.sorted"
 
   log "could not restore from any target (will retry next start)"
+  clear_error
   exit 0
 }
 
 # ---- watcher loop ----------------------------------------------------------
+watched() { stat -c '%n:%d:%i:%s:%y:%z' "$DB" "$MNEMONIC" "$CONFIG" 2>/dev/null; }
 watch_loop() {
   trap 'exit 0' TERM INT
   log "started"
   _seen=''
   _idle=0
   while :; do
-    _current=$(stat -c '%n:%d:%i:%s:%y:%z' "$DB" "$MNEMONIC" "$CONFIG" 2>/dev/null)
-    if [ "$_current" != "$_seen" ] || [ "$_idle" -ge "$BACKSTOP" ]; then
+    if [ "$(watched)" != "$_seen" ] || [ "$_idle" -ge "$BACKSTOP" ]; then
+      # Let a burst of writes, such as barkd creating a wallet, settle first.
+      sleep "$POLL_INTERVAL"
       # The next poll must detect saves made during this attempt.
-      _seen=$_current
+      _seen=$(watched)
       _idle=0
       if [ -f "$DB" ] && [ -f "$MNEMONIC" ]; then do_backup normal; fi
     fi
