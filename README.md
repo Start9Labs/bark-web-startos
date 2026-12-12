@@ -170,15 +170,15 @@ A continuous backup is the encrypted wallet snapshot the agent keeps current on 
 - **An SFTP server's host key is pinned** (`sftp.knownHosts`, in `backup-config.json` and so in the StartOS backup). Saving the target scans the key and shows its fingerprint; a target saved before keys were pinned is pinned by the agent on its first connection. A different key afterwards fails that target as `sftp: hostkey`, at backup and at restore, and nothing is sent to it. Saving the target again re-scans when the host or port changed or that failure is current, which is how a rebuilt server's new key is accepted.
 - **An SFTP folder path is resolved against the directory the server starts the login in** — the home directory on a stock OpenSSH server, the top of a share or of the chroot on a NAS or a chrooted account — which rclone reads from the server on connect.
 - **A Nextcloud address is completed to `/remote.php/dav/files/USER/`**, where Nextcloud serves a user's files over WebDAV — a bare server address, the `/remote.php/dav/` interface the StartOS Nextcloud package exports, or `/remote.php/webdav` all become that, while an address already naming `/dav/files/` is kept as pasted.
-- **What to do next:** run Back Up Now to confirm the target works, then take a StartOS backup — the config is the pointer a restore needs.
+- **What to do next:** wait for the Continuous Backup health check to report the new backup, then take a StartOS backup — the config is the pointer a restore needs.
 
 ### Back Up Now — Continuous Backups group
 
-Forces an immediate snapshot and upload. Run it to verify a newly configured target.
+Forces an immediate snapshot and upload, even when neither the wallet nor the target settings changed since the last one.
 
 - **When to run it:** only while the service is running.
 - **Confirmation:** asked for before it runs.
-- **What it changes:** ships a snapshot to every enabled target and updates the backup state.
+- **What it changes:** ships a snapshot to every enabled target and updates the backup state. If any target fails, the action fails and names each failing target and why. It copies nothing, and says so, while a restore is waiting or before a wallet exists.
 - **Repeat safety:** idempotent. It waits for an in-flight automatic backup before taking its snapshot.
 
 ## Tasks
@@ -212,7 +212,7 @@ Six checks, but only two are shown. The rest pass no display — they exist so a
 
 **"Continuous Backup" reports failure when no external target is configured**, and that is a deliberate judgement rather than a fault. A local backup always runs, but recovering it depends on a manual StartOS backup, so it is likely stale exactly when it is needed — which for an Ark wallet risks funds received or moved since. The check says so in its message and points at the action.
 
-With an external target configured it reports the age of the last successful backup, and turns to failure only when a backup has been failing for more than half an hour, or at once when a provider refused the saved sign-in or an SFTP server presented a different host key, neither of which recovers on its own. A configured target that has not shipped anything yet reports success with an explanation, rather than sitting on a spinner — a wallet with no activity has nothing to back up.
+With an external target configured, it reports the age of the last successful backup under the current settings. Until there is one, it lists the targets being copied to or reports the error for those settings. With no wallet to copy, it stays idle. After a successful copy, transient failures have a half-hour grace period from the last success; a refused sign-in or changed SFTP host key is reported at once.
 
 **While a restore is waiting, "Continuous Backup" says why.** It runs once the restore oneshot finishes, not once the backup agent does: a restore that holds keeps `barkd` (and so the agent) down, and the check is the only place the user sees which target it is waiting for.
 
@@ -226,10 +226,10 @@ A StartOS backup is point-in-time and stops the service, so it cannot capture a 
 
 So the two halves are split:
 
-- **The backup agent ships the database continuously**, encrypted with a key derived from the seed, to every enabled target — plus, always, to an on-box local copy. It snapshots on change with a periodic backstop. On an external target the snapshot and its freshness marker sit at `<folder>/<wallet id>/`, the wallet id being an HMAC of the mnemonic, so wallets that share an account stay apart and the name tells the target nothing; the local copy stays at `/data/local-backups`. It never ships a database that holds no wallet, so a failed restore cannot overwrite the good copies. Each snapshot carries its own generation in a `startos_backup_gen` table; restore rejects a stamped snapshot older than the marker ranking it.
+- **The backup agent ships the database continuously**, encrypted with a key derived from the seed, to every enabled target — plus, always, to an on-box local copy. It snapshots on start, when the database or `backup-config.json` changes, and on a periodic backstop. It ships when the wallet or settings have changed or a copy needs retrying. The agent records success for the settings it actually used only after the snapshot and freshness marker reach every target. On an external target the snapshot and its freshness marker sit at `<folder>/<wallet id>/`, the wallet id being an HMAC of the mnemonic, so wallets that share an account stay apart and the name tells the target nothing; the local copy stays at `/data/local-backups`. It never ships a database that holds no wallet, so a failed restore cannot overwrite the good copies. Each snapshot carries its own generation in a `startos_backup_gen` table; restore rejects a stamped snapshot older than the marker ranking it.
 - **The StartOS backup keeps the small, static remainder**: the seed, the bearer token, the login password, the backup configuration, the freshness watermark, and the local snapshots.
 
-Excluded from the StartOS backup: the database and its journals, the backup status file, `barkd`'s debug log, and the session secret — the last so that a restore regenerates it and forces a clean re-login.
+Excluded from the StartOS backup: the database and its journals, backup status and scratch files, `barkd`'s debug log, and the session secret — the last so that a restore regenerates it and forces a clean re-login.
 
 The watcher, Back Up Now and the restore oneshot serialize on `flock` over `/data/backup-agent.lock`, shared across their subcontainers.
 

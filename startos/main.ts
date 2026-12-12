@@ -1,5 +1,10 @@
-import { backupConfigJson } from './fileModels/backupConfig.json'
-import { backupStateJson } from './fileModels/backupState.json'
+import type { healthFns } from '@start9labs/start-sdk'
+import { access } from 'node:fs/promises'
+import { readBackupConfigSnapshot } from './fileModels/backupConfig.json'
+import {
+  backupErrorForConfig,
+  backupStateJson,
+} from './fileModels/backupState.json'
 import { startupFlagsJson } from './fileModels/startupFlags.json'
 import { uiPasswordFile } from './fileModels/uiPassword'
 import { i18n } from './i18n'
@@ -13,11 +18,15 @@ import {
   capDebugLogScript,
   chainSource,
   describeBackupError,
+  mnemonicSubpath,
   needsUser,
+  PROVIDER_NAMES,
   uiPasswordPath,
   uiSessionSecretPath,
   uiPort,
+  VALID_PROVIDERS,
   walletDataPath,
+  walletDbSubpath,
   walletDir,
 } from './utils'
 
@@ -26,6 +35,92 @@ function ago(seconds: number): string {
   if (seconds < 5400) return `${Math.round(seconds / 60)}m`
   if (seconds < 172800) return `${Math.round(seconds / 3600)}h`
   return `${Math.round(seconds / 86400)}d`
+}
+
+async function continuousBackupStatus(): Promise<healthFns.HealthCheckResult> {
+  const state = await backupStateJson
+    .read()
+    .once()
+    .catch(() => null)
+  const saved = await readBackupConfigSnapshot()
+  const enabled = VALID_PROVIDERS.filter((p) => saved?.config[p]?.enabled)
+  const error = saved ? backupErrorForConfig(state, saved.digest) : null
+  const restoring = await startupFlagsJson
+    .read((f) => f.pendingRestore)
+    .once()
+    .catch(() => false)
+  if (restoring)
+    return {
+      result: 'failure',
+      message: error
+        ? i18n('Restore is waiting: ${error}', {
+            error: describeBackupError(error),
+          })
+        : i18n(
+            'Restore is waiting: no wallet snapshot could be loaded yet. Restart the service once a backup target holding one is reachable.',
+          ),
+    }
+
+  // A local backup always runs, but recovering it depends on a manual
+  // StartOS backup, so it's likely stale when you need it. Only an
+  // off-box target stays current — no external target => failing.
+  if (!saved || !enabled.length)
+    return {
+      result: 'failure',
+      message: i18n(
+        'No external target. The continuous backup stays on this server only, recoverable only from a StartOS backup you take manually — likely stale when you need it, risking Ark/Lightning funds received or moved since. Add an external target under Actions → Continuous Backups.',
+      ),
+    }
+
+  const age =
+    state?.lastSuccess != null && state.lastSuccessConfigSha256 === saved.digest
+      ? Math.floor(Date.now() / 1000) - state.lastSuccess
+      : null
+  if (error && (age === null || age > 1800 || needsUser(error))) {
+    const detail = describeBackupError(error)
+    // A success under earlier settings still dates the newest copy.
+    const since =
+      state?.lastSuccess != null
+        ? Math.floor(Date.now() / 1000) - state.lastSuccess
+        : null
+    return {
+      result: 'failure',
+      message:
+        since === null
+          ? i18n('Backup has not succeeded yet: ${error}', { error: detail })
+          : i18n('Backups are failing — last success ${age} ago: ${error}', {
+              age: ago(since),
+              error: detail,
+            }),
+    }
+  }
+  if (age !== null)
+    return {
+      result: 'success',
+      message: i18n('Last backup ${age} ago', { age: ago(age) }),
+    }
+
+  const hasWalletFiles = await Promise.all(
+    [walletDbSubpath, mnemonicSubpath].map((path) =>
+      access(sdk.volumes.main.subpath(path)),
+    ),
+  ).then(
+    () => true,
+    () => false,
+  )
+  return hasWalletFiles
+    ? {
+        result: 'loading',
+        message: i18n('Copying the wallet backup to ${targets}…', {
+          targets: enabled.map((p) => PROVIDER_NAMES[p]).join(', '),
+        }),
+      }
+    : {
+        result: 'disabled',
+        message: i18n(
+          'No backup has run yet — backups happen automatically once your wallet has activity.',
+        ),
+      }
 }
 
 export const main = sdk.setupMain(async ({ effects }) => {
@@ -180,78 +275,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
     .addHealthCheck('backup-status', {
       ready: {
         display: i18n('Continuous Backup'),
-        fn: async () => {
-          const cfg = await backupConfigJson
-            .read()
-            .once()
-            .catch(() => null)
-          // A local backup always runs, but recovering it depends on a manual
-          // StartOS backup, so it's likely stale when you need it. Only an
-          // off-box target stays current — no external target => failing.
-          const anyExternal = [
-            cfg?.gdrive,
-            cfg?.dropbox,
-            cfg?.nextcloud,
-            cfg?.sftp,
-          ].some((t) => t?.enabled)
-          if (!anyExternal)
-            return {
-              result: 'failure',
-              message: i18n(
-                'No external target. The continuous backup stays on this server only, recoverable only from a StartOS backup you take manually — likely stale when you need it, risking Ark/Lightning funds received or moved since. Add an external target under Actions → Continuous Backups.',
-              ),
-            }
-          const st = await backupStateJson
-            .read()
-            .once()
-            .catch(() => null)
-          const restoring = await startupFlagsJson
-            .read((f) => f.pendingRestore)
-            .once()
-            .catch(() => false)
-          if (restoring)
-            return {
-              result: 'failure',
-              message: st?.lastError
-                ? i18n('Restore is waiting: ${error}', {
-                    error: describeBackupError(st.lastError),
-                  })
-                : i18n(
-                    'Restore is waiting: no wallet snapshot could be loaded yet. Restart the service once a backup target holding one is reachable.',
-                  ),
-            }
-          const now = Math.floor(Date.now() / 1000)
-          if (st?.lastSuccess) {
-            const age = now - st.lastSuccess
-            if (st.lastError && (age > 1800 || needsUser(st.lastError)))
-              return {
-                result: 'failure',
-                message: i18n(
-                  'Backups are failing — last success ${age} ago: ${error}',
-                  { age: ago(age), error: describeBackupError(st.lastError) },
-                ),
-              }
-            return {
-              result: 'success',
-              message: i18n('Last backup ${age} ago', { age: ago(age) }),
-            }
-          }
-          // External configured but nothing shipped yet (no wallet / first
-          // backup pending) — healthy idle, not a spinner.
-          if (st?.lastError)
-            return {
-              result: 'failure',
-              message: i18n('Backup has not succeeded yet: ${error}', {
-                error: describeBackupError(st.lastError),
-              }),
-            }
-          return {
-            result: 'success',
-            message: i18n(
-              'No backup has run yet — backups happen automatically once your wallet has activity.',
-            ),
-          }
-        },
+        fn: continuousBackupStatus,
       },
       // Not backup-agent: a waiting restore keeps barkd, and so the agent, down.
       requires: ['restore-pull'],
