@@ -1,5 +1,11 @@
 import { sdk } from './sdk'
 import { startupFlagsJson } from './fileModels/startupFlags.json'
+import {
+  backupConfigSubpath,
+  backupStateSubpath,
+  backupStateTempSubpath,
+  walletDbSubpath,
+} from './utils'
 
 // The native StartOS backup is point-in-time and stops the service, so it
 // cannot capture the wallet DB safely on a rolling basis — and a stale Bark DB
@@ -19,11 +25,13 @@ export const { createBackup, restoreInit } = sdk.setupBackups(
     sdk.Backups.ofVolumes('main')
       .setOptions({
         exclude: [
-          '.bark/db.sqlite',
-          '.bark/db.sqlite-journal',
-          '.bark/db.sqlite-wal',
-          '.bark/db.sqlite-shm',
-          '.bark/.backup-state.json',
+          walletDbSubpath,
+          `${walletDbSubpath}-journal`,
+          `${walletDbSubpath}-wal`,
+          `${walletDbSubpath}-shm`,
+          backupStateSubpath,
+          backupStateTempSubpath,
+          `${backupConfigSubpath}.tmp`,
           '.bark/debug.log',
           'backup-agent.lock',
           'ui_session_secret',

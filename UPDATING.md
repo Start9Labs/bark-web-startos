@@ -49,6 +49,7 @@ curl -s 'https://gitlab.com/api/v4/projects/ark-bitcoin%2Fbark/repository/compar
    ```
 
    For an annotated tag, use the `^{}` line: that is the commit.
+
 2. Refresh the pinned daemon checksums from the release `SHA256SUMS`:
 
    ```sh

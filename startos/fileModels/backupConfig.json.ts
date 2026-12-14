@@ -1,6 +1,8 @@
 import { FileHelper, z } from '@start9labs/start-sdk'
+import { createHash } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import { sdk } from '../sdk'
-import { backupFolderDefault } from '../utils'
+import { backupConfigSubpath, backupFolderDefault } from '../utils'
 
 // User-supplied continuous-backup configuration. Small, static, and IS included
 // in the native StartOS backup — it is the "pointer" (target location +
@@ -58,7 +60,7 @@ const sftpTarget = z.looseObject({
   knownHosts: z.string().catch(''),
 })
 
-export const backupConfigShape = z.looseObject({
+const backupConfigShape = z.looseObject({
   gdrive: oauthTarget.nullable().catch(null),
   dropbox: oauthTarget.nullable().catch(null),
   nextcloud: nextcloudTarget.nullable().catch(null),
@@ -75,6 +77,17 @@ export const backupConfigShape = z.looseObject({
 export type BackupConfigJson = z.infer<typeof backupConfigShape>
 
 export const backupConfigJson = FileHelper.json(
-  { base: sdk.volumes.main, subpath: 'backup-config.json' },
+  { base: sdk.volumes.main, subpath: backupConfigSubpath },
   backupConfigShape,
 )
+
+export function readBackupConfigSnapshot() {
+  return readFile(backupConfigJson.path)
+    .then((raw) => ({
+      config: backupConfigJson.validate(
+        backupConfigJson.readData(raw.toString()),
+      ),
+      digest: createHash('sha256').update(raw).digest('hex'),
+    }))
+    .catch(() => null)
+}
