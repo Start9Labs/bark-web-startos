@@ -1,11 +1,23 @@
 import { T } from '@start9labs/start-sdk'
 import * as https from 'https'
 import { URLSearchParams } from 'url'
-import { backupConfigJson } from '../fileModels/backupConfig.json'
-import { backupStateJson } from '../fileModels/backupState.json'
+import {
+  backupConfigJson,
+  readBackupConfigSnapshot,
+} from '../fileModels/backupConfig.json'
+import {
+  backupErrorForConfig,
+  backupStateJson,
+} from '../fileModels/backupState.json'
 import { i18n } from '../i18n'
 import { sdk } from '../sdk'
-import { backupFolderDefault, nextcloudDavUrl, refusedSignins } from '../utils'
+import {
+  backupFolderDefault,
+  nextcloudDavUrl,
+  PROVIDER_NAMES,
+  refusedSignins,
+  VALID_PROVIDERS,
+} from '../utils'
 
 // Unlike LND's channel.backup (which LND pre-encrypts with the seed), the Bark
 // wallet DB is plaintext, so the backup-agent encrypts each snapshot with a key
@@ -16,16 +28,6 @@ import { backupFolderDefault, nextcloudDavUrl, refusedSignins } from '../utils'
 // structured backup-config.json. The backup-agent obscures passwords with
 // `rclone obscure` when it writes rclone.conf, so nothing here has to reproduce
 // or round-trip rclone's obscure format. See fileModels/backupConfig.json.ts.
-
-// External storage targets. The always-on local backup is handled by the agent,
-// not configured here.
-const VALID_PROVIDERS = ['gdrive', 'dropbox', 'nextcloud', 'sftp'] as const
-const PROVIDER_NAMES = {
-  gdrive: 'Google Drive',
-  dropbox: 'Dropbox',
-  nextcloud: 'Nextcloud',
-  sftp: 'SFTP',
-}
 
 function rejectOnion(addr: string, label: string): void {
   if (addr.includes('.onion'))
@@ -319,7 +321,7 @@ async function scanHostKeys(
 
 const WARNING = `<b>⚠ A StartOS backup is what makes these restorable.</b> Your wallet database isn't inside it, but your wallet seed and the pointer to these targets are. Set StartOS backups up, and after you enable a target below take a fresh one (System → Create Backup) — one taken earlier won't know about this target, so the restore comes back stale.<br><br>
 <b>Add an external, off-box target.</b> A local on-box backup always runs too, but it survives only inside a manual StartOS backup — likely stale. Use a <b>different machine</b> (a NAS, another computer, or a provider). Toggle one off to stop using it while keeping its settings. Tor .onion targets aren't supported yet.<br><br>
-<b>After saving:</b> run <b>Back Up Now</b> to verify, then take that StartOS backup.<br><br>
+<b>After saving:</b> wait for the <b>Continuous Backup</b> health check to report the new backup, then take that StartOS backup.<br><br>
 <b>Setup:</b>
 <ul>
 <li><b>SFTP</b>: point at any always-on SSH server (NAS, Raspberry Pi, VPS). Password or SSH key auth. The folder path is relative to the directory an SFTP login starts in — the home directory on most servers, elsewhere on a NAS or a chrooted account; connect with an SFTP client and run <code>pwd</code> to see it. No leading slash.</li>
@@ -656,17 +658,14 @@ export const configureBackup = sdk.Action.withInput(
   },
 
   async ({ effects, input }) => {
-    const cfg = (await backupConfigJson
+    const state = await backupStateJson
       .read()
       .once()
-      .catch(() => null)) as any
+      .catch(() => null)
+    const saved = await readBackupConfigSnapshot()
+    const cfg = saved?.config as any
     const patch: any = {}
-    const lastError = (
-      await backupStateJson
-        .read()
-        .once()
-        .catch(() => null)
-    )?.lastError
+    const lastError = saved ? backupErrorForConfig(state, saved.digest) : null
     const refused = refusedSignins(lastError)
     const reauth: string[] = []
     let signinEndsNote = ''
@@ -860,7 +859,7 @@ export const configureBackup = sdk.Action.withInput(
         signinEndsNote,
         hostKeyNote,
         i18n(
-          'Your wallet database will be snapshotted, encrypted with your seed-derived key, and shipped to: ${targets} (plus the always-on local copy). Run "Back Up Now" to verify, and check the Continuous Backup health check for per-target results.',
+          'Your wallet database will be snapshotted, encrypted with your seed-derived key, and shipped to: ${targets} (plus the always-on local copy). The Continuous Backup health check shows when the copy is done, or why a target failed.',
           { targets: enabledList.map((p) => PROVIDER_NAMES[p]).join(', ') },
         ),
       ]
