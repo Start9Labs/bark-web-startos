@@ -83,9 +83,14 @@ export const backupConfigJson = FileHelper.json(
 
 export function readBackupConfigSnapshot() {
   return readFile(backupConfigJson.path)
+    .catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error
+      // The agent hashes empty bytes for an absent config.
+      return Buffer.alloc(0)
+    })
     .then((raw) => ({
       config: backupConfigJson.validate(
-        backupConfigJson.readData(raw.toString()),
+        raw.length ? backupConfigJson.readData(raw.toString()) : {},
       ),
       digest: createHash('sha256').update(raw).digest('hex'),
     }))

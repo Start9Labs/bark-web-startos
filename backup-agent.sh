@@ -30,6 +30,7 @@ STATE_TMP=/data/.backup-state.json.tmp
 # with the wallet pointer and gives restore an independent "newest known"
 # witness to detect a rolled-back target. See do_restore / README.
 WATERMARK=/data/backup-watermark.json
+WATERMARK_TMP=/data/backup-watermark.json.tmp
 # Always-on on-box backup. It rides inside the native StartOS backup (a safety
 # floor); external targets in $CONFIG provide true off-box recoverability.
 LOCAL_REMOTE="local:/data/local-backups"
@@ -62,7 +63,16 @@ state_merge() {
     return 1
   }
 }
+# Replaced whole, so a failed write keeps the previous watermark.
+write_watermark() {
+  printf '{"gen":%s,"v":%s}\n' "$1" "$2" > "$WATERMARK_TMP" && mv -T "$WATERMARK_TMP" "$WATERMARK" || {
+    rm -f "$WATERMARK_TMP"
+    return 1
+  }
+}
 state_get() { jq -r ".$1 // empty" "$STATE" 2>/dev/null || true; }
+CLEAR_ERROR='del(.lastError, .lastErrorConfigSha256)'
+clear_error() { [ ! -f "$STATE" ] || state_merge "$CLEAR_ERROR"; }
 record_error() {
   state_merge --arg error "$1" --arg config "$CONFIG_DIGEST" \
     '. + { lastError: $error, lastErrorConfigSha256: $config }'
@@ -283,12 +293,20 @@ ship() {
   return $_all_ok
 }
 
-# One backup cycle. Pass "force" to bypass the unchanged-hash skip.
+# One backup cycle. Pass "force" to bypass the unchanged-hash skip; a forced
+# cycle that copies nothing exits 4 while a restore waits, 3 with no wallet.
 do_backup() (
   # The watcher and Back Up Now share this lock across subcontainers.
   flock -x 9 || { log "backup lock failed"; return 1; }
-  [ -f "$DB" ] || { log "no db.sqlite yet (wallet not created)"; return 0; }
-  [ -f "$MNEMONIC" ] || { log "no mnemonic; cannot derive backup key"; return 0; }
+  # A held restore's reason stays on record until the next restore attempt.
+  if restore_pending; then
+    [ "$1" = force ] || return 0
+    log "a restore is waiting; nothing backed up"; return 4
+  fi
+  if [ ! -f "$DB" ] || [ ! -f "$MNEMONIC" ]; then
+    [ "$1" = force ] || return 0
+    log "no wallet yet; nothing to back up"; return 3
+  fi
   trap 'rm -f "$SNAP"' EXIT
   load_config
   if ! snapshot; then log "snapshot failed"; record_error "snapshot failed"; return 1; fi
@@ -319,6 +337,7 @@ do_backup() (
     log "snapshot could not be stamped"; record_error "snapshot failed"; return 1
   fi
   if ! printf '{"gen":%s}\n' "$_gen" > "$WORK/wallet.meta"; then
+    log "freshness marker could not be prepared"
     record_error "freshness marker could not be prepared"
     return 1
   fi
@@ -326,12 +345,16 @@ do_backup() (
   _prev_error=$(state_get lastError)
   if ship; then
     # v2: every copy at or above this generation carries $GEN_TABLE.
-    if ! printf '{"gen":%s,"v":2}\n' "$_gen" > "$WATERMARK"; then
+    if ! write_watermark "$_gen" 2; then
+      log "backup watermark could not be saved"
       record_error "backup watermark could not be saved"
       return 1
     fi
     state_merge --argjson s "$_gen" --arg h "$_hash" --arg c "$CONFIG_DIGEST" \
-      '. + {lastSuccess: $s, lastHash: $h, lastSuccessConfigSha256: $c} | del(.lastError, .lastErrorConfigSha256)' || return 1
+      '. + {lastSuccess: $s, lastHash: $h, lastSuccessConfigSha256: $c} | '"$CLEAR_ERROR" || {
+      log "backup copied to every target, but its status could not be saved"
+      return 1
+    }
     # Log on --once, first success, or recovery from failure only — not every
     # cycle barkd touches the DB, which would flood the log.
     if [ "$1" = force ] || [ -n "$_prev_error" ] || [ -z "$_prev_success" ]; then
@@ -348,6 +371,7 @@ do_backup() (
   fi
 ) 9>/data/backup-agent.lock
 
+restore_pending() { jq -e '.pendingRestore == true' "$FLAGS" >/dev/null 2>&1; }
 clear_flag() { echo '{"pendingRestore":false}' > "$FLAGS"; }
 
 # Unknown target availability must not promote an older wallet snapshot.
@@ -355,7 +379,7 @@ hold_restore() {
   _targets=$1
   _hostkey=$2
   log "restore waiting: $_targets could not be consulted (will retry next start)"
-  _msg="Restore is waiting for $_targets, which could not be consulted: another copy could be older and would then overwrite the newer one. Fix the target, or turn it off in Configure Continuous Backups if it is gone for good, then restart the service."
+  _msg="$_targets could not be consulted: another copy could be older and would then overwrite the newer one. Fix the target, or turn it off in Configure Continuous Backups if it is gone for good, then restart the service."
   # "sftp: hostkey" is the part utils.ts describes and the action re-pins on.
   [ "$_hostkey" = 0 ] || _msg="$_msg; sftp: hostkey"
   record_error "$_msg"
@@ -371,9 +395,10 @@ numor0() { case "$1" in '' | *[!0-9]*) echo 0 ;; *) echo "$1" ;; esac; }
 # generation (the watermark, restored from the native backup), the target has
 # been rolled back; loading it would revert the wallet and lose funds.
 do_restore() {
-  if [ "$(jq -r '.pendingRestore // false' "$FLAGS" 2>/dev/null || echo false)" != "true" ]; then
+  if ! restore_pending; then
     log "no pending restore"; exit 0
   fi
+  clear_error
   # Never clobber a wallet that already exists (e.g. user created one after a
   # prior refusal, or a previous restore already seeded it), nor a database we
   # cannot read. One with no wallet in it is what barkd leaves when it starts
@@ -390,7 +415,11 @@ do_restore() {
   log "restore pending: locating the freshest wallet snapshot"
   if [ ! -f "$MNEMONIC" ]; then log "no mnemonic restored; starting fresh"; clear_flag; exit 0; fi
   load_config
-  build_conf || { log "wallet identity could not be derived (will retry next start)"; exit 0; }
+  build_conf || {
+    log "wallet identity could not be derived (will retry next start)"
+    record_error "wallet identity could not be derived"
+    exit 0
+  }
   _floor=$(marker_gen "$WATERMARK")
   _stamped=$(numor0 "$(jq -r '.v // 1' "$WATERMARK" 2>/dev/null || echo 1)")
 
@@ -495,8 +524,13 @@ do_restore() {
         rm -rf "$WALLET_DIR/db.sqlite.restored"
         continue
       fi
-      mv "$WALLET_DIR/db.sqlite.restored" "$DB"
-      printf '{"gen":%s,"v":%s}\n' "$_own" "$_stamped" > "$WATERMARK"
+      if ! mv "$WALLET_DIR/db.sqlite.restored" "$DB"; then
+        rm -rf "$WALLET_DIR/db.sqlite.restored"
+        log "[$_label] the restored snapshot could not be put in place (will retry next start)"
+        record_error "The restored wallet could not be saved on this server. Check its free space, then restart the service."
+        exit 0
+      fi
+      write_watermark "$_own" "$_stamped" || log "[$_label] the watermark could not be updated; the previous one is kept"
       clear_flag
       log "[$_label] restored db.sqlite from snapshot (gen=$_own)"
       exit 0
@@ -510,16 +544,18 @@ do_restore() {
 }
 
 # ---- watcher loop ----------------------------------------------------------
+watched() { stat -c '%n:%d:%i:%s:%y:%z' "$DB" "$MNEMONIC" "$CONFIG" 2>/dev/null; }
 watch_loop() {
   trap 'exit 0' TERM INT
   log "started"
   _seen=''
   _idle=0
   while :; do
-    _current=$(stat -c '%n:%d:%i:%s:%y:%z' "$DB" "$MNEMONIC" "$CONFIG" 2>/dev/null)
-    if [ "$_current" != "$_seen" ] || [ "$_idle" -ge "$BACKSTOP" ]; then
+    if [ "$(watched)" != "$_seen" ] || [ "$_idle" -ge "$BACKSTOP" ]; then
+      # Let a burst of writes, such as barkd creating a wallet, settle first.
+      sleep "$POLL_INTERVAL"
       # The next poll must detect saves made during this attempt.
-      _seen=$_current
+      _seen=$(watched)
       _idle=0
       if [ -f "$DB" ] && [ -f "$MNEMONIC" ]; then do_backup normal; fi
     fi

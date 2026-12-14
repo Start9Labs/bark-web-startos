@@ -32,6 +32,7 @@ export const { createBackup, restoreInit } = sdk.setupBackups(
           backupStateSubpath,
           backupStateTempSubpath,
           `${backupConfigSubpath}.tmp`,
+          'backup-watermark.json.tmp',
           '.bark/debug.log',
           'backup-agent.lock',
           'ui_session_secret',

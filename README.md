@@ -178,7 +178,7 @@ Forces an immediate snapshot and upload, even when neither the wallet nor the ta
 
 - **When to run it:** only while the service is running.
 - **Confirmation:** asked for before it runs.
-- **What it changes:** ships a snapshot to every enabled target and updates the backup state.
+- **What it changes:** ships a snapshot to every enabled target and updates the backup state. If any target fails, the action fails and names each failing target and why. It copies nothing, and says so, while a restore is waiting or before a wallet exists.
 - **Repeat safety:** idempotent. It waits for an in-flight automatic backup before taking its snapshot.
 
 ## Tasks
@@ -212,7 +212,7 @@ Six checks, but only two are shown. The rest pass no display — they exist so a
 
 **"Continuous Backup" reports failure when no external target is configured**, and that is a deliberate judgement rather than a fault. A local backup always runs, but recovering it depends on a manual StartOS backup, so it is likely stale exactly when it is needed — which for an Ark wallet risks funds received or moved since. The check says so in its message and points at the action.
 
-With an external target configured, it reports the age of the last successful backup under the current settings. Until there is one, it lists the targets being copied to or reports the error for those settings. With no wallet to copy, it stays idle. After a successful copy, transient failures have a half-hour grace period from the last success; a refused sign-in or changed SFTP host key is reported at once.
+With an external target configured, it reports the age of the last successful backup under the current settings. Until there is one, it lists the targets being copied to or reports the error for those settings. A failure can show when the last backup to all targets succeeded, even if it used earlier settings. With no wallet to copy, it stays idle. After a successful copy, transient failures have a half-hour grace period from the last success; a refused sign-in or changed SFTP host key is reported at once.
 
 **While a restore is waiting, "Continuous Backup" says why.** It runs once the restore oneshot finishes, not once the backup agent does: a restore that holds keeps `barkd` (and so the agent) down, and the check is the only place the user sees which target it is waiting for.
 
