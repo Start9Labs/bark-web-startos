@@ -24,7 +24,7 @@ curl -s 'https://gitlab.com/api/v4/projects/ark-bitcoin%2Fbark/repository/compar
     | jq -r '.[].tag_name'
   ```
 
-  Compare stable releases by the `version` in each tag's `package.json` and confirm it matches the `CHANGELOG.md` heading. Do not sort by tag name: `v0.132.0` is release 0.13.0. Use the release version for the package and the exact tag without its leading `v` for `BARK_WEB_VERSION`.
+  Compare stable releases by the `version` in each tag's `package.json` and confirm it matches the `CHANGELOG.md` heading. Use the release version for the package and the exact tag without its leading `v` for `BARK_WEB_VERSION`.
 
   Confirm the paired daemon release in that tag's `.env.mainnet` and `docker/checksums.env`. Also record the bundled client version from `package-lock.json` under `node_modules/@secondts/barkd`; a patch difference is expected when upstream pins one.
 
