@@ -2,9 +2,9 @@
 # StartOS. The bark-web frontend and its API proxy are built from the upstream
 # git tag; barkd and rclone are fetched as release binaries with pinned checksums.
 
-ARG BARK_WEB_VERSION=0.13.0
-ARG BARK_WEB_COMMIT=bb2e04ce091533c63a44f2855f774a010cf47051
-ARG BARK_VERSION=0.9.1
+ARG BARK_WEB_VERSION=0.14.0
+ARG BARK_WEB_COMMIT=08aaa96306dfef1e6d3b809b6719a72bb95f2848
+ARG BARK_VERSION=0.9.3
 ARG RCLONE_VERSION=1.76.1
 
 # ---- Upstream source checkout ----
@@ -42,8 +42,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && rm -rf /var/lib/apt/lists/*
 ARG BARK_VERSION
 ARG TARGETARCH
-ARG BARKD_SHA256_AMD64=e3430865c1407214e9ec502631a5afbf0822a93b4df1b63ebb1c79026f767726
-ARG BARKD_SHA256_ARM64=48ce525f0105a3577d907bbccab3812fa5dbba721eb254fbcc82be0f1b1c9241
+ARG BARKD_SHA256_AMD64=f9a7d2eebae3cfdd83c8b2d8bfafea7825c794ec322ca9406a91cf64af676102
+ARG BARKD_SHA256_ARM64=2083303bccaf842b0e30695ae8a2bdada179d87d3178533a6d48117078bce766
 WORKDIR /out
 RUN case "${TARGETARCH}" in \
       amd64) ARCH="x86_64"; SHA="${BARKD_SHA256_AMD64}" ;; \
