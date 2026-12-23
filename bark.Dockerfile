@@ -2,8 +2,8 @@
 # StartOS. The bark-web frontend and its API proxy are built from the upstream
 # git tag; barkd and rclone are fetched as release binaries with pinned checksums.
 
-ARG BARK_WEB_VERSION=0.14.0
-ARG BARK_WEB_COMMIT=08aaa96306dfef1e6d3b809b6719a72bb95f2848
+ARG BARK_WEB_VERSION=0.14.1
+ARG BARK_WEB_COMMIT=328e567349cb51002e31fd3303545a50b2bb4b3d
 ARG BARK_VERSION=0.9.3
 ARG RCLONE_VERSION=1.76.1
 
