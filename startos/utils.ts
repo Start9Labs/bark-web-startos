@@ -1,4 +1,6 @@
+import { T } from '@start9labs/start-sdk'
 import { i18n } from './i18n'
+import { sdk } from './sdk'
 
 export const uiPort = 8080
 export const apiPort = 4001
@@ -49,6 +51,55 @@ export const backupStateSubpath = `${walletSubpath}/.backup-state.json`
 export const backupStateTempSubpath = '.backup-state.json.tmp'
 export const backupAgentScript = '/usr/local/bin/backup-agent.sh'
 export const backupFolderDefault = 'bark-backups'
+// Shared-volume backups mount here, keyed by the stable volume id. The path is
+// on the subcontainer filesystem, not under /data: a directory left on the
+// package volume would survive a missing mount and accept writes that never
+// reach the shared source. backup-agent.sh hardcodes the same root.
+export const sharedVolumeMountRoot = '/mnt/shared-volumes'
+export const sharedVolumeIdPattern = /^[A-Z2-7]{32}$/
+
+export function sharedVolumeMountpoint(volumeId: string): string {
+  return `${sharedVolumeMountRoot}/${volumeId}`
+}
+
+// A folder on the server's data drive dies with the server. An attached drive
+// or a network share is the off-box case the continuous backup is for.
+export function sharedVolumeIsOffBox(kind: string | undefined): boolean {
+  return kind === 'disk' || kind === 'network'
+}
+
+export function sharedVolumePathError(path: string): boolean {
+  if (!path || path.startsWith('/') || path.includes('\\')) return true
+  return path
+    .split('/')
+    .some((part) => part === '' || part === '.' || part === '..')
+}
+
+// Optional mount: an offline volume must not stop the local copy or the other
+// targets. A missing or read-only grant is left unmounted so the agent fails
+// this target. Authorization and path errors still reject.
+export async function tryMountBackupVolume(
+  sub: {
+    tryMountSharedVolume: (options: {
+      id: string
+      mountpoint: string
+      subpath: null
+      readonly: boolean
+    }) => Promise<T.SharedVolumeMountResult>
+  },
+  volumeId: string | undefined,
+  grants: T.GrantedSharedVolume[],
+) {
+  if (!volumeId || !sharedVolumeIdPattern.test(volumeId)) return
+  const grant = grants.find((item) => item.id === volumeId)
+  if (!grant || grant.readonly) return
+  await sub.tryMountSharedVolume({
+    id: grant.id,
+    mountpoint: sharedVolumeMountpoint(grant.id),
+    subpath: null,
+    readonly: false,
+  })
+}
 
 // External storage targets. The always-on local backup is handled by the agent,
 // not configured.
@@ -57,6 +108,7 @@ export const PROVIDER_NAMES = {
   dropbox: 'Dropbox',
   nextcloud: 'Nextcloud',
   sftp: 'SFTP',
+  shared: 'Shared Volume',
 }
 type BackupProvider = keyof typeof PROVIDER_NAMES
 export const VALID_PROVIDERS = Object.keys(PROVIDER_NAMES) as BackupProvider[]
@@ -90,7 +142,15 @@ export const describeBackupError = (error: string) =>
             ? i18n(
                 'SFTP: the server presented a different host key than the one saved, so nothing was sent to it. If the server was rebuilt or its key was changed on purpose, save the SFTP target again in Configure Continuous Backups to accept the new key.',
               )
-            : part,
+            : part === 'shared: volume unavailable'
+              ? i18n(
+                  'Shared Volume: the selected volume is not mounted. Check that it is granted read/write, online, and writable.',
+                )
+              : part === 'shared: folder path is invalid'
+                ? i18n(
+                    'Shared Volume: the folder path must stay inside the volume. Use a relative path with no leading slash and no .. segments.',
+                  )
+                : part,
     )
     .join('; ')
 

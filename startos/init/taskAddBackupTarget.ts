@@ -10,7 +10,7 @@ export const taskAddBackupTarget = sdk.setupOnInit(async (effects, kind) => {
   if (kind !== 'install') return
   await sdk.action.createOwnTask(effects, configureBackup, 'important', {
     reason: i18n(
-      'Add an external target (Google Drive, Dropbox, Nextcloud, or SFTP) for the continuous backup. The local copy on this server is recoverable only from a manual StartOS backup and is likely stale — an external target stays current.',
+      'Add an external target (Google Drive, Dropbox, Nextcloud, SFTP, or a shared volume on an attached drive or network share) for the continuous backup. The local copy on this server is recoverable only from a manual StartOS backup and is likely stale — an external target stays current.',
     ),
   })
 })

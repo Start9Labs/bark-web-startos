@@ -1,43 +1,33 @@
 import { IMPOSSIBLE, VersionInfo } from '@start9labs/start-sdk'
 
 export const current = VersionInfo.of({
-  version: '0.14.1:0',
+  version: '0.14.1:1',
   releaseNotes: {
-    en_US: `Updated Bark Web to 0.14.1. After updating, reload or close any Bark Wallet browser tabs that were already open.
+    en_US: `Continuous backups can use a StartOS shared volume.
 
-- Fix: settings, the wallet name, tags, contacts and emergency exit addresses stay in step across browser tabs, instead of an older tab overwriting newer changes
-- Fix: an amount typed before the bitcoin price loads keeps its value instead of being read as USD or EUR
-- Fix: the dialog asking for an emergency exit address no longer opens right after an exit is claimed
+- Grant Bark read/write on the volume, then choose it in Configure Continuous Backups
+- An attached drive or a network share counts as an external target. A folder on this server's data drive does not
+- The StartOS backup stores which volume was selected. It does not copy the snapshots on that volume`,
+    es_ES: `Las copias continuas pueden usar un volumen compartido de StartOS.
 
-[Full release notes](https://gitlab.com/ark-bitcoin/bark-web/-/blob/v0.14.1/CHANGELOG.md)`,
-    es_ES: `Bark Web actualizado a 0.14.1. Después de actualizar, recarga o cierra las pestañas del navegador con Bark Wallet que ya estuvieran abiertas.
+- Concede a Bark lectura y escritura sobre el volumen y luego elígelo en Configurar copias continuas
+- Un disco conectado o un recurso de red cuenta como destino externo. Una carpeta en el disco de datos de este servidor no
+- La copia de StartOS guarda qué volumen se eligió. No copia las instantáneas de ese volumen`,
+    de_DE: `Kontinuierliche Backups können ein gemeinsames StartOS-Volume verwenden.
 
-- Corrección: los ajustes, el nombre del monedero, las etiquetas, los contactos y las direcciones de salida de emergencia se mantienen sincronizados entre pestañas, en lugar de que una pestaña antigua sobrescriba cambios más recientes
-- Corrección: un importe escrito antes de que cargue el precio de bitcoin conserva su valor en lugar de interpretarse como USD o EUR
-- Corrección: el diálogo que pide una dirección de salida de emergencia ya no se abre justo después de reclamar una salida
+- Gewähre Bark Lese- und Schreibzugriff auf das Volume und wähle es dann unter Kontinuierliche Backups konfigurieren
+- Ein angeschlossenes Laufwerk oder eine Netzwerkfreigabe zählt als externes Ziel. Ein Ordner auf dem Datenlaufwerk dieses Servers nicht
+- Das StartOS-Backup speichert, welches Volume gewählt wurde. Es kopiert die Snapshots auf diesem Volume nicht`,
+    pl_PL: `Kopie ciągłe mogą używać woluminu współdzielonego StartOS.
 
-[Notas completas](https://gitlab.com/ark-bitcoin/bark-web/-/blob/v0.14.1/CHANGELOG.md)`,
-    de_DE: `Bark Web auf 0.14.1 aktualisiert. Laden Sie nach dem Update bereits geöffnete Browser-Tabs mit Bark Wallet neu oder schließen Sie sie.
+- Przyznaj Barkowi odczyt i zapis woluminu, a potem wybierz go w Konfiguruj kopie ciągłe
+- Podłączony dysk lub udział sieciowy liczy się jako cel zewnętrzny. Folder na dysku danych tego serwera nie
+- Kopia zapasowa StartOS zapisuje, który wolumin wybrano. Nie kopiuje migawek z tego woluminu`,
+    fr_FR: `Les sauvegardes continues peuvent utiliser un volume partagé StartOS.
 
-- Behoben: Einstellungen, Wallet-Name, Tags, Kontakte und Notausstiegsadressen bleiben zwischen Browser-Tabs synchron, statt dass ein älterer Tab neuere Änderungen überschreibt
-- Behoben: Ein Betrag, der vor dem Laden des Bitcoin-Preises eingegeben wird, behält seinen Wert, statt als USD oder EUR gelesen zu werden
-- Behoben: Der Dialog, der nach einer Notausstiegsadresse fragt, öffnet sich nicht mehr direkt nach dem Einfordern eines Ausstiegs
-
-[Vollständige Versionshinweise](https://gitlab.com/ark-bitcoin/bark-web/-/blob/v0.14.1/CHANGELOG.md)`,
-    pl_PL: `Zaktualizowano Bark Web do 0.14.1. Po aktualizacji odśwież lub zamknij otwarte wcześniej karty przeglądarki z Bark Wallet.
-
-- Poprawka: ustawienia, nazwa portfela, tagi, kontakty i adresy wyjścia awaryjnego pozostają zgodne między kartami przeglądarki, zamiast być nadpisywane przez starszą kartę
-- Poprawka: kwota wpisana przed wczytaniem ceny bitcoina zachowuje swoją wartość, zamiast być odczytywana jako USD lub EUR
-- Poprawka: okno z prośbą o adres wyjścia awaryjnego nie otwiera się już zaraz po odebraniu środków z wyjścia
-
-[Pełne informacje o wydaniu](https://gitlab.com/ark-bitcoin/bark-web/-/blob/v0.14.1/CHANGELOG.md)`,
-    fr_FR: `Bark Web mis à jour vers 0.14.1. Après la mise à jour, rechargez ou fermez les onglets Bark Wallet déjà ouverts dans votre navigateur.
-
-- Correctif : les réglages, le nom du portefeuille, les étiquettes, les contacts et les adresses de sortie d’urgence restent synchronisés entre les onglets, au lieu qu’un ancien onglet écrase des modifications plus récentes
-- Correctif : un montant saisi avant le chargement du prix du bitcoin conserve sa valeur au lieu d’être lu en USD ou en EUR
-- Correctif : la fenêtre demandant une adresse de sortie d’urgence ne s’ouvre plus juste après la réclamation d’une sortie
-
-[Notes de version complètes](https://gitlab.com/ark-bitcoin/bark-web/-/blob/v0.14.1/CHANGELOG.md)`,
+- Accordez à Bark la lecture et l’écriture sur le volume, puis choisissez-le dans Configurer les sauvegardes continues
+- Un disque connecté ou un partage réseau compte comme cible externe. Un dossier sur le disque de données de ce serveur ne compte pas
+- La sauvegarde StartOS enregistre le volume choisi. Elle ne copie pas les instantanés présents sur ce volume`,
   },
   migrations: {
     // barkd before 0.9.1 cannot read BoardV2 checkpoints.

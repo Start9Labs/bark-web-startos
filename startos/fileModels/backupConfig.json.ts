@@ -46,6 +46,13 @@ const nextcloudTarget = z.looseObject({
   path: z.string().catch(backupFolderDefault),
 })
 
+const sharedVolumeTarget = z.looseObject({
+  enabled: z.boolean().catch(false),
+  // Stable StartOS volume id. The display name can change; the id cannot.
+  volumeId: z.string().catch(''),
+  path: z.string().catch(backupFolderDefault),
+})
+
 const sftpTarget = z.looseObject({
   enabled: z.boolean().catch(false),
   host: z.string().catch(''),
@@ -65,6 +72,7 @@ const backupConfigShape = z.looseObject({
   dropbox: oauthTarget.nullable().catch(null),
   nextcloud: nextcloudTarget.nullable().catch(null),
   sftp: sftpTarget.nullable().catch(null),
+  sharedVolume: sharedVolumeTarget.nullable().catch(null),
   riskAccepted: z.boolean().catch(false),
   // Deprecated pre-0.3.0:1 fields: the old single base64 rclone.conf blob and
   // the list of enabled `provider:path` remotes. Retained ONLY so the 0.3.0:1
