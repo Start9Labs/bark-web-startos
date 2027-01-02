@@ -20,7 +20,7 @@ export const current = VersionInfo.of({
 - Das StartOS-Backup speichert, welches Volume gewählt wurde. Es kopiert die Snapshots auf diesem Volume nicht`,
     pl_PL: `Kopie ciągłe mogą używać woluminu współdzielonego StartOS.
 
-- Przyznaj Barkowi odczyt i zapis woluminu, a potem wybierz go w Konfiguruj kopie ciągłe
+- Przyznaj Barkowi odczyt i zapis woluminu, a potem wybierz go w Skonfiguruj kopie ciągłe
 - Podłączony dysk lub udział sieciowy liczy się jako cel zewnętrzny. Folder na dysku danych tego serwera nie
 - Kopia zapasowa StartOS zapisuje, który wolumin wybrano. Nie kopiuje migawek z tego woluminu`,
     fr_FR: `Les sauvegardes continues peuvent utiliser un volume partagé StartOS.

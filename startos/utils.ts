@@ -1,6 +1,6 @@
-import { T } from '@start9labs/start-sdk'
+import { SubContainer, T } from '@start9labs/start-sdk'
 import { i18n } from './i18n'
-import { sdk } from './sdk'
+import type { manifest } from './manifest'
 
 export const uiPort = 8080
 export const apiPort = 4001
@@ -51,51 +51,31 @@ export const backupStateSubpath = `${walletSubpath}/.backup-state.json`
 export const backupStateTempSubpath = '.backup-state.json.tmp'
 export const backupAgentScript = '/usr/local/bin/backup-agent.sh'
 export const backupFolderDefault = 'bark-backups'
-// Shared-volume backups mount here, keyed by the stable volume id. The path is
-// on the subcontainer filesystem, not under /data: a directory left on the
-// package volume would survive a missing mount and accept writes that never
-// reach the shared source. backup-agent.sh hardcodes the same root.
-export const sharedVolumeMountRoot = '/mnt/shared-volumes'
-export const sharedVolumeIdPattern = /^[A-Z2-7]{32}$/
+// backup-agent.sh hardcodes the same root. It is outside /data, where a directory
+// left by an earlier mount would take writes that never reach the volume.
+const sharedVolumeRoot = '/mnt/shared-volumes'
 
-export function sharedVolumeMountpoint(volumeId: string): string {
-  return `${sharedVolumeMountRoot}/${volumeId}`
-}
-
-// A folder on the server's data drive dies with the server. An attached drive
-// or a network share is the off-box case the continuous backup is for.
-export function sharedVolumeIsOffBox(kind: string | undefined): boolean {
-  return kind === 'disk' || kind === 'network'
-}
-
-export function sharedVolumePathError(path: string): boolean {
-  if (!path || path.startsWith('/') || path.includes('\\')) return true
-  return path
-    .split('/')
-    .some((part) => part === '' || part === '.' || part === '..')
-}
-
-// Optional mount: an offline volume must not stop the local copy or the other
-// targets. A missing or read-only grant is left unmounted so the agent fails
-// this target. Authorization and path errors still reject.
-export async function tryMountBackupVolume(
-  sub: {
-    tryMountSharedVolume: (options: {
-      id: string
-      mountpoint: string
-      subpath: null
-      readonly: boolean
-    }) => Promise<T.SharedVolumeMountResult>
-  },
-  volumeId: string | undefined,
+// The volume the shared-volume target writes to. Undefined while the target is
+// off or Bark may not write to the volume.
+export function backupVolume(
+  target: { enabled: boolean; volumeId: string } | null | undefined,
   grants: T.GrantedSharedVolume[],
 ) {
-  if (!volumeId || !sharedVolumeIdPattern.test(volumeId)) return
-  const grant = grants.find((item) => item.id === volumeId)
-  if (!grant || grant.readonly) return
+  return target?.enabled
+    ? grants.find((v) => v.id === target.volumeId && !v.readonly)
+    : undefined
+}
+
+// Resolves for an offline volume too: the agent fails that target and still
+// ships to the others.
+export async function mountBackupVolume(
+  sub: SubContainer<typeof manifest>,
+  volumeId: string | undefined,
+) {
+  if (!volumeId) return
   await sub.tryMountSharedVolume({
-    id: grant.id,
-    mountpoint: sharedVolumeMountpoint(grant.id),
+    id: volumeId,
+    mountpoint: `${sharedVolumeRoot}/${volumeId}`,
     subpath: null,
     readonly: false,
   })
@@ -108,7 +88,7 @@ export const PROVIDER_NAMES = {
   dropbox: 'Dropbox',
   nextcloud: 'Nextcloud',
   sftp: 'SFTP',
-  shared: 'Shared Volume',
+  sharedVolume: 'Shared Volume',
 }
 type BackupProvider = keyof typeof PROVIDER_NAMES
 export const VALID_PROVIDERS = Object.keys(PROVIDER_NAMES) as BackupProvider[]
@@ -126,32 +106,29 @@ export const refusedSignins = (error: string | null | undefined) =>
       part.endsWith(': signin') ? [part.slice(0, -': signin'.length)] : [],
     )
 
+const BACKUP_ERRORS: Partial<Record<string, () => string>> = {
+  'gdrive: signin': () =>
+    i18n(
+      'Google Drive: Google refused the saved sign-in. Sign in again in Configure Continuous Backups. While the Google Cloud app is in Testing, Google ends every sign-in after 7 days; publishing the app stops that.',
+    ),
+  'dropbox: signin': () =>
+    i18n(
+      'Dropbox: the saved sign-in was refused. Sign in again in Configure Continuous Backups.',
+    ),
+  'sftp: hostkey': () =>
+    i18n(
+      'SFTP: the server presented a different host key than the one saved, so nothing was sent to it. If the server was rebuilt or its key was changed on purpose, save the SFTP target again in Configure Continuous Backups to accept the new key.',
+    ),
+  'sharedVolume: unavailable': () =>
+    i18n(
+      'Shared Volume: the selected volume could not be used. Check that it is online and granted to Bark read/write. After restoring Bark, grant it again. A volume added again, such as on a new server, also has to be chosen again, with its folder, in Configure Continuous Backups.',
+    ),
+}
+
 export const describeBackupError = (error: string) =>
   error
     .split('; ')
-    .map((part) =>
-      part === 'gdrive: signin'
-        ? i18n(
-            'Google Drive: Google refused the saved sign-in. Sign in again in Configure Continuous Backups. While the Google Cloud app is in Testing, Google ends every sign-in after 7 days; publishing the app stops that.',
-          )
-        : part === 'dropbox: signin'
-          ? i18n(
-              'Dropbox: the saved sign-in was refused. Sign in again in Configure Continuous Backups.',
-            )
-          : part === 'sftp: hostkey'
-            ? i18n(
-                'SFTP: the server presented a different host key than the one saved, so nothing was sent to it. If the server was rebuilt or its key was changed on purpose, save the SFTP target again in Configure Continuous Backups to accept the new key.',
-              )
-            : part === 'shared: volume unavailable'
-              ? i18n(
-                  'Shared Volume: the selected volume is not mounted. Check that it is granted read/write, online, and writable.',
-                )
-              : part === 'shared: folder path is invalid'
-                ? i18n(
-                    'Shared Volume: the folder path must stay inside the volume. Use a relative path with no leading slash and no .. segments.',
-                  )
-                : part,
-    )
+    .map((part) => BACKUP_ERRORS[part]?.() ?? part)
     .join('; ')
 
 // Nextcloud serves a user's files over WebDAV at /remote.php/dav/files/USER/,

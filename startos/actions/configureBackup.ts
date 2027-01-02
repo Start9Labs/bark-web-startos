@@ -13,10 +13,10 @@ import { i18n } from '../i18n'
 import { sdk } from '../sdk'
 import {
   backupFolderDefault,
+  backupVolume,
   nextcloudDavUrl,
   PROVIDER_NAMES,
   refusedSignins,
-  sharedVolumePathError,
   VALID_PROVIDERS,
 } from '../utils'
 
@@ -559,6 +559,48 @@ const sftpFields = {
   }),
 }
 
+const NO_VOLUME = 'none'
+
+// The volumes Bark may write to, and the one the form opens on. A select needs a
+// listed value even while its target is off.
+async function volumeChoices(effects: T.Effects) {
+  const saved = await backupConfigJson
+    .read((c) => c.sharedVolume?.volumeId)
+    .once()
+    .catch(() => null)
+  const places = {
+    local: i18n('this server'),
+    disk: i18n('attached drive'),
+    network: i18n('network share'),
+  }
+  const values: Record<string, string> = {}
+  for (const v of await sdk.getSharedVolumes(effects).once())
+    if (!v.readonly) values[v.id] = `${v.name} (${places[v.kind]})`
+  if (saved && !values[saved])
+    values[saved] = i18n('Previously selected volume (no read/write access)')
+  if (!Object.keys(values).length)
+    values[NO_VOLUME] = i18n('Bark has no read/write access to a shared volume')
+  return { values, default: saved || Object.keys(values)[0] }
+}
+
+const sharedVolumeFields = {
+  'shared-volume-id': sdk.Value.dynamicSelect(async ({ effects }) => ({
+    name: i18n('Volume'),
+    description: i18n(
+      'Grant Bark read/write on a shared volume, then choose it here. An attached drive or a network share can survive losing this server. A folder on this server’s data drive cannot.',
+    ),
+    ...(await volumeChoices(effects)),
+  })),
+  'shared-path': sdk.Value.text({
+    name: i18n('Folder Path'),
+    description: i18n(
+      'Folder inside the shared volume. Created if missing. No leading slash.',
+    ),
+    default: backupFolderDefault,
+    required: false,
+  }),
+}
+
 // A storage target = an object with an enable toggle + its settings, so
 // toggling it off preserves the saved credentials.
 function storageTarget(
@@ -586,76 +628,31 @@ export const configureBackup = sdk.Action.withInput(
     visibility: 'enabled',
   }),
 
-  async ({ effects }) => {
-    const grants = await sdk.getSharedVolumes(effects).once()
-    const saved = await backupConfigJson
-      .read()
-      .once()
-      .catch(() => null)
-    const values: Record<string, string> = {}
-    for (const grant of grants) {
-      const access = grant.readonly ? i18n('read-only') : i18n('read/write')
-      const place =
-        grant.kind === 'local'
-          ? i18n('this server')
-          : grant.kind === 'disk'
-            ? i18n('attached drive')
-            : i18n('network share')
-      values[grant.id] = `${grant.name} (${place}, ${access})`
-    }
-    const savedId = saved?.sharedVolume?.volumeId
-    if (savedId && !values[savedId])
-      values[savedId] = i18n('Previously selected volume (not granted)')
-    if (!Object.keys(values).length)
-      values.none = i18n('No shared volume is granted to Bark')
-    // The select validator accepts only a listed key, so the form always
-    // opens on one. The target stays off until Enabled is turned on.
-    const selected =
-      savedId && values[savedId] ? savedId : Object.keys(values)[0]
-
-    return sdk.InputSpec.of({
-      gdrive: storageTarget(
-        PROVIDER_NAMES.gdrive,
-        i18n('Back up to Google Drive (free personal accounts work).'),
-        gdriveFields,
+  sdk.InputSpec.of({
+    gdrive: storageTarget(
+      PROVIDER_NAMES.gdrive,
+      i18n('Back up to Google Drive (free personal accounts work).'),
+      gdriveFields,
+    ),
+    dropbox: storageTarget(PROVIDER_NAMES.dropbox, null, dropboxFields),
+    nextcloud: storageTarget(
+      PROVIDER_NAMES.nextcloud,
+      i18n('Back up to a Nextcloud instance over WebDAV.'),
+      nextcloudFields,
+    ),
+    sftp: storageTarget(
+      PROVIDER_NAMES.sftp,
+      i18n(
+        'Back up to any always-on SSH/SFTP server (NAS, Raspberry Pi, VPS).',
       ),
-      dropbox: storageTarget(PROVIDER_NAMES.dropbox, null, dropboxFields),
-      nextcloud: storageTarget(
-        PROVIDER_NAMES.nextcloud,
-        i18n('Back up to a Nextcloud instance over WebDAV.'),
-        nextcloudFields,
-      ),
-      sftp: storageTarget(
-        PROVIDER_NAMES.sftp,
-        i18n(
-          'Back up to any always-on SSH/SFTP server (NAS, Raspberry Pi, VPS).',
-        ),
-        sftpFields,
-      ),
-      sharedVolume: storageTarget(
-        PROVIDER_NAMES.shared,
-        i18n('Back up to a StartOS shared volume granted to Bark.'),
-        {
-          'shared-volume-id': sdk.Value.select({
-            name: i18n('Volume'),
-            description: i18n(
-              'Grant Bark read/write on a shared volume, then choose it here. An attached drive or a network share can survive losing this server. A folder on this server’s data drive cannot.',
-            ),
-            default: selected,
-            values,
-          }),
-          'shared-path': sdk.Value.text({
-            name: i18n('Folder Path'),
-            description: i18n(
-              'Folder inside the shared volume. Created if missing. No leading slash.',
-            ),
-            default: backupFolderDefault,
-            required: false,
-          }),
-        },
-      ),
-    })
-  },
+      sftpFields,
+    ),
+    sharedVolume: storageTarget(
+      PROVIDER_NAMES.sharedVolume,
+      i18n('Back up to a StartOS shared volume granted to Bark.'),
+      sharedVolumeFields,
+    ),
+  }),
 
   // Prefill must pass SDK validation without browser normalization.
   async ({ effects }) => {
@@ -668,8 +665,6 @@ export const configureBackup = sdk.Action.withInput(
     const n = cfg?.nextcloud
     const s = cfg?.sftp
     const v = cfg?.sharedVolume
-    const grants = await sdk.getSharedVolumes(effects).once()
-    const volumeChoice = v?.volumeId || grants[0]?.id || 'none'
     const authType = s?.authType ?? 'password'
     return {
       gdrive: {
@@ -711,7 +706,7 @@ export const configureBackup = sdk.Action.withInput(
       },
       sharedVolume: {
         enabled: !!v?.enabled,
-        'shared-volume-id': volumeChoice,
+        'shared-volume-id': (await volumeChoices(effects)).default,
         'shared-path': v?.path || backupFolderDefault,
       },
     } as any
@@ -731,14 +726,11 @@ export const configureBackup = sdk.Action.withInput(
     let signinEndsNote = ''
     let hostKeyNote = ''
     let localVolumeNote = ''
-    const grants = await sdk.getSharedVolumes(effects).once()
 
     for (const provider of VALID_PROVIDERS) {
-      const o =
-        (input as any)[provider === 'shared' ? 'sharedVolume' : provider] || {}
+      const o = (input as any)[provider] || {}
       const enabled = !!o.enabled
-      const prev =
-        (provider === 'shared' ? cfg?.sharedVolume : cfg?.[provider]) || {}
+      const prev = cfg?.[provider] || {}
 
       if (provider === 'gdrive' || provider === 'dropbox') {
         const google = provider === 'gdrive'
@@ -844,45 +836,34 @@ export const configureBackup = sdk.Action.withInput(
         }
         if (url) url = nextcloudDavUrl(url, user)
         patch.nextcloud = { enabled, url, user, pass, insecureTls, path }
-      } else if (provider === 'shared') {
-        const volumeId =
-          o['shared-volume-id'] && o['shared-volume-id'] !== 'none'
-            ? o['shared-volume-id']
-            : prev.volumeId || ''
-        const path = (
+      } else if (provider === 'sharedVolume') {
+        const choice: string = o['shared-volume-id']
+        const volumeId = choice === NO_VOLUME ? '' : choice
+        const path: string = (
           o['shared-path']?.trim() ||
           prev.path ||
           backupFolderDefault
         ).replace(/\/+$/, '')
         if (enabled) {
-          if (!volumeId)
+          const volume = backupVolume(
+            { enabled, volumeId },
+            await sdk.getSharedVolumes(effects).once(),
+          )
+          if (!volume)
             throw new Error(
               i18n(
-                'Shared Volume: grant Bark read/write access to a shared volume first.',
+                'Shared Volume: Bark has no read/write access to the selected volume. Grant it under Shared Volumes, or choose another volume in Configure Continuous Backups.',
               ),
             )
-          const grant = grants.find((item) => item.id === volumeId)
-          if (!grant)
-            throw new Error(
-              i18n(
-                'Shared Volume: that volume is not granted to Bark. Grant it under Shared Volumes, then save again.',
-              ),
-            )
-          if (grant.readonly)
-            throw new Error(
-              i18n(
-                'Shared Volume: the grant is read-only. Continuous backups need read/write.',
-              ),
-            )
-          if (sharedVolumePathError(path))
+          if (path.split('/').some((part) => ['', '.', '..'].includes(part)))
             throw new Error(
               i18n(
                 'Shared Volume: the folder path must be relative, with no leading slash and no .. segments.',
               ),
             )
-          if (grant.kind === 'local')
+          if (volume.kind === 'local')
             localVolumeNote = i18n(
-              'The selected shared volume is on this server’s data drive, so it does not count as an external target. The Continuous Backup check still needs an attached drive, a network share, or Google Drive, Dropbox, Nextcloud, or SFTP.',
+              'Shared Volume: the selected volume is on this server’s data drive, so it does not count as an external target. Use an attached drive or a network share, or add Google Drive, Dropbox, Nextcloud, or SFTP.',
             )
         }
         patch.sharedVolume = { enabled, volumeId, path }
@@ -946,9 +927,7 @@ export const configureBackup = sdk.Action.withInput(
 
     await backupConfigJson.merge(effects, patch)
 
-    const enabledList = VALID_PROVIDERS.filter((p) =>
-      p === 'shared' ? patch.sharedVolume?.enabled : patch[p]?.enabled,
-    )
+    const enabledList = VALID_PROVIDERS.filter((p) => patch[p]?.enabled)
     if (enabledList.length === 0) {
       return {
         version: '1',

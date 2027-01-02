@@ -89,64 +89,40 @@ cfg() { jq -r "$1" "$CONFIG_SNAP" 2>/dev/null; }
 # Each ENABLED external target's provider name; a folder path may hold spaces,
 # so loops iterate these names and read the path with target_path.
 externals() {
-  for _p in gdrive dropbox nextcloud sftp; do
+  for _p in gdrive dropbox nextcloud sftp sharedVolume; do
     [ "$(cfg ".$_p.enabled // false")" = true ] && echo "$_p"
   done
-  [ "$(cfg '.sharedVolume.enabled // false')" = true ] && echo shared
 }
 target_path() {
-  if [ "$1" = shared ]; then
-    _pp=$(cfg '.sharedVolume.path // empty')
-    _pp=${_pp%/}
-  else
-    _pp=$(cfg ".$1.path // empty")
-  fi
-  [ -n "$_pp" ] || _pp=bark-backups
+  _pp=$(cfg ".$1.path // empty"); [ -n "$_pp" ] || _pp=bark-backups
+  [ "$1" != sharedVolume ] || _pp="$(shared_root)/$_pp"
   printf '%s' "$_pp"
 }
-# The shared-volume mount is keyed by the stable volume id. A missing mount
-# must not be treated as an empty folder: rclone would otherwise write into
-# the container filesystem and report success.
-shared_root() {
-  _id=$(cfg '.sharedVolume.volumeId // empty')
-  printf '%s' "$_id" | grep -Eq '^[A-Z2-7]{32}$' || return 1
-  printf '/mnt/shared-volumes/%s' "$_id"
-}
+# Where utils.ts mounts the selected volume.
+shared_root() { printf '/mnt/shared-volumes/%s' "$(cfg '.sharedVolume.volumeId // empty')"; }
+# rclone writes into this container and reports success when nothing is mounted.
+# An unavailable volume leaves a read-only placeholder at its mountpoint.
 shared_mounted() {
-  _root=$(shared_root) || return 1
-  # An unavailable source leaves a read-only placeholder at the mountpoint.
+  _root=$(shared_root)
   mountpoint -q "$_root" && [ -w "$_root" ]
 }
-# Relative folder only. A leading slash or a .. segment would let the local
-# rclone remote write outside the mounted volume.
-shared_path_ok() {
-  _path=$(target_path shared)
-  case "$_path" in
-    '' | /*) return 1 ;;
-  esac
-  printf '%s' "$_path" | grep -q '\\' && return 1
-  _rest=$_path
-  while [ -n "$_rest" ]; do
-    _part=${_rest%%/*}
-    case "$_part" in
-      '' | . | ..) return 1 ;;
-    esac
-    [ "$_part" = "$_rest" ] && break
-    _rest=${_rest#*/}
-  done
-  return 0
-}
 # "target:crypt section" for every copy restore may read: each external
-# target's own folder and its folder root.
+# target's own folder and its folder root. No shared volume has copies from
+# before wallets had a folder.
 restore_sources() {
   printf 'local:local_enc\n'
   for _name in $(externals); do
-    printf '%s:%s_enc\n%s:%s_legacy\n' "$_name" "$_name" "$_name" "$_name"
+    printf '%s:%s_enc\n' "$_name" "$_name"
+    [ "$_name" = sharedVolume ] || printf '%s:%s_legacy\n' "$_name" "$_name"
   done
 }
 # rclone exits 3 or 4 when nothing is at the path; any other failure means the
 # target could not be consulted, which is not evidence it holds no copy.
-missing_rc() { [ "$1" -eq 3 ] || [ "$1" -eq 4 ]; }
+# A shared volume never proves a copy missing: rclone exits 3 for any failed
+# stat on a mounted folder, and the user picks the volume again on a new server.
+missing_rc() { # target, rclone exit status
+  [ "$1" != sharedVolume ] && { [ "$2" -eq 3 ] || [ "$2" -eq 4 ]; }
+}
 # Prints 0 and fails for a missing or invalid marker.
 marker_gen() {
   _marker=$(numor0 "$(jq -r '.gen // 0' "$1" 2>/dev/null || echo 0)")
@@ -230,8 +206,8 @@ build_conf() {
       "$(cfg '.nextcloud.url // empty')" "$(cfg '.nextcloud.user // empty')" "$(rclone obscure "$(cfg '.nextcloud.pass // empty')")" >> "$RCONF"
   fi
   if [ "$(cfg '.sharedVolume.enabled // false')" = true ]; then
-    # CIFS shared volumes cannot change mode or modification time.
-    printf '\n[shared]\ntype = local\nno_set_modtime = true\n' >> "$RCONF"
+    # A CIFS share refuses to change a file's modification time.
+    printf '\n[sharedVolume]\ntype = local\nno_set_modtime = true\n' >> "$RCONF"
   fi
   if [ "$(cfg '.sftp.enabled // false')" = true ]; then
     cfg '.sftp.knownHosts // empty' > "$KNOWN_HOSTS"
@@ -253,17 +229,8 @@ build_conf() {
   # <name>_legacy is the root copies landed in before wallets had a folder.
   for _name in $(externals); do
     _path=$(target_path "$_name")
-    if [ "$_name" = shared ]; then
-      # A bad volume id is this target's failure, not a reason to skip the
-      # local copy and the other targets. ship() and restore report it.
-      if _root=$(shared_root); then
-        crypt_section shared_enc "shared:${_root}/${_path}/${WALLET_ID}"
-        crypt_section shared_legacy "shared:${_root}/${_path}"
-      fi
-    else
-      crypt_section "${_name}_enc" "${_name}:${_path}/${WALLET_ID}"
-      crypt_section "${_name}_legacy" "${_name}:${_path}"
-    fi
+    crypt_section "${_name}_enc" "${_name}:${_path}/${WALLET_ID}"
+    crypt_section "${_name}_legacy" "${_name}:${_path}"
   done
 }
 
@@ -321,7 +288,6 @@ remote_is_onion() {
 
 upload_target_file() {
   _extra=$(tls_flag "$1")
-  [ "$1" = shared ] && _extra="$_extra --local-no-set-modtime"
   # shellcheck disable=SC2086
   rclone --config "$RCONF" copyto "$2" "${1}_enc:$3" $RCLONE_FLAGS $_extra --ignore-times --log-level NOTICE
 }
@@ -336,13 +302,8 @@ ship() {
       _all_ok=1
       continue
     fi
-    if [ "$_name" = shared ] && ! shared_mounted; then
-      printf 'shared: volume unavailable\n' >> "$WORK/failures"
-      _all_ok=1
-      continue
-    fi
-    if [ "$_name" = shared ] && ! shared_path_ok; then
-      printf 'shared: folder path is invalid\n' >> "$WORK/failures"
+    if [ "$_name" = sharedVolume ] && ! shared_mounted; then
+      printf 'sharedVolume: unavailable\n' >> "$WORK/failures"
       _all_ok=1
       continue
     fi
@@ -445,6 +406,7 @@ hold_restore() {
   _msg="$_targets could not be consulted: another copy could be older and would then overwrite the newer one. Fix the target, or turn it off in Configure Continuous Backups if it is gone for good, then restart the service."
   # "sftp: hostkey" is the part utils.ts describes and the action re-pins on.
   [ "$_hostkey" = 0 ] || _msg="$_msg; sftp: hostkey"
+  case "$_targets" in *sharedVolume*) _msg="$_msg; sharedVolume: unavailable" ;; esac
   record_error "$_msg"
   exit 0
 }
@@ -498,30 +460,24 @@ do_restore() {
     _label=$_name
     [ "${_section%_legacy}" = "$_section" ] || _label="$_name root"
     remote_is_onion "$_name" && { log "[$_label] skipped (.onion unsupported)"; continue; }
-    if [ "$_name" = shared ] && { ! shared_mounted || ! shared_path_ok; }; then
-      log "[$_label] could not be consulted"
-      grep -qx "$_name" "$WORK/unreachable" || echo "$_name" >> "$WORK/unreachable"
-      continue
-    fi
     # -r: a target can serve a folder under this name, and copyto then leaves a directory.
     rm -rf "$WORK/m.json"
     _extra=$(tls_flag "$_name")
-    [ "$_name" = shared ] && _extra="$_extra --local-no-set-modtime"
     # shellcheck disable=SC2086
     _out=$(rclone --config "$RCONF" copyto "${_section}:$META_NAME" "$WORK/m.json" $RCLONE_FLAGS $_extra 2>&1)
     _rc=$?
     if [ "$_rc" -eq 0 ]; then
       _g=$(marker_gen "$WORK/m.json") || _rc=1
-    elif missing_rc "$_rc"; then
+    elif missing_rc "$_name" "$_rc"; then
       _g=0 # no marker (pre-marker backup, or marker missing) — freshness unknown
     fi
-    if [ "$_rc" -ne 0 ] && ! missing_rc "$_rc" && [ "$_section" = "${_name}_legacy" ] && crypt_payload_invalid "$_out"; then
+    if [ "$_rc" -ne 0 ] && ! missing_rc "$_name" "$_rc" && [ "$_section" = "${_name}_legacy" ] && crypt_payload_invalid "$_out"; then
       # A folder-root copy that will not decrypt is another wallet's, from
       # before wallets had folders. Any other failure holds the restore.
       log "[$_label] holds another wallet's copy; skipped"
       continue
     fi
-    if [ "$_rc" -ne 0 ] && ! missing_rc "$_rc"; then
+    if [ "$_rc" -ne 0 ] && ! missing_rc "$_name" "$_rc"; then
       if printf '%s' "$_out" | grep -q 'knownhosts: key'; then
         log "[$_label] presented a different host key than the one saved"
         _hostkey=1
@@ -557,14 +513,13 @@ do_restore() {
     # -r here and below: a target can serve a folder named wallet.db, left here as a directory.
     rm -rf "$WALLET_DIR/db.sqlite.restored"
     _extra=$(tls_flag "$_name")
-    [ "$_name" = shared ] && _extra="$_extra --local-no-set-modtime"
     # shellcheck disable=SC2086
     _out=$(rclone --config "$RCONF" copyto "${_section}:$ENC_NAME" "$WALLET_DIR/db.sqlite.restored" $RCLONE_FLAGS $_extra 2>&1)
     _rc=$?
     if [ "$_rc" -ne 0 ]; then
       log "[$_label] pull/decrypt failed: $(echo "$_out" | tail -n 2 | tr '\n' ' ')"
       rm -rf "$WALLET_DIR/db.sqlite.restored"
-      if ! missing_rc "$_rc" && ! crypt_payload_invalid "$_out"; then
+      if ! missing_rc "$_name" "$_rc" && ! crypt_payload_invalid "$_out"; then
         [ "$(failure_reason "$_out")" != hostkey ] || _hostkey=1
         hold_restore "$_label" "$_hostkey"
       fi
