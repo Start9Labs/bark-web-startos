@@ -1,5 +1,4 @@
-import type { healthFns } from '@start9labs/start-sdk'
-import { T } from '@start9labs/start-sdk'
+import type { healthFns, T } from '@start9labs/start-sdk'
 import { access } from 'node:fs/promises'
 import {
   backupConfigJson,
@@ -17,16 +16,16 @@ import {
   apiPort,
   arkServer,
   backupAgentScript,
+  backupVolume,
   barkdPort,
   barkNetwork,
   capDebugLogScript,
   chainSource,
   describeBackupError,
   mnemonicSubpath,
+  mountBackupVolume,
   needsUser,
   PROVIDER_NAMES,
-  sharedVolumeIsOffBox,
-  tryMountBackupVolume,
   uiPasswordPath,
   uiSessionSecretPath,
   uiPort,
@@ -43,15 +42,6 @@ function ago(seconds: number): string {
   return `${Math.round(seconds / 86400)}d`
 }
 
-function dataMounts() {
-  return sdk.Mounts.of().mountVolume({
-    volume: sdk.volumes.main,
-    subpath: null,
-    mountpoint: '/data',
-    readonly: false,
-  })
-}
-
 async function continuousBackupStatus(
   effects: T.Effects,
 ): Promise<healthFns.HealthCheckResult> {
@@ -60,20 +50,13 @@ async function continuousBackupStatus(
     .once()
     .catch(() => null)
   const saved = await readBackupConfigSnapshot()
-  const grants = await sdk.getSharedVolumes(effects).once()
-  const shared = saved?.config.sharedVolume
-  const sharedGrant = grants.find((item) => item.id === shared?.volumeId)
-  const enabled = VALID_PROVIDERS.filter((provider) =>
-    provider === 'shared'
-      ? !!shared?.enabled
-      : !!saved?.config[provider]?.enabled,
+  const enabled = VALID_PROVIDERS.filter((p) => saved?.config[p]?.enabled)
+  const volume = backupVolume(
+    saved?.config.sharedVolume,
+    await sdk.getSharedVolumes(effects).once(),
   )
-  const offBox = enabled.filter(
-    (provider) =>
-      provider !== 'shared' ||
-      (!!sharedGrant &&
-        !sharedGrant.readonly &&
-        sharedVolumeIsOffBox(sharedGrant.kind)),
+  const offBox = enabled.some(
+    (p) => p !== 'sharedVolume' || (volume && volume.kind !== 'local'),
   )
   const error = saved ? backupErrorForConfig(state, saved.digest) : null
   const restoring = await startupFlagsJson
@@ -95,25 +78,20 @@ async function continuousBackupStatus(
   // A local backup always runs, but recovering it depends on a manual
   // StartOS backup, so it's likely stale when you need it. Only an
   // off-box target stays current — no external target => failing.
-  if (!saved || !offBox.length)
+  if (!saved || !offBox)
     return {
       result: 'failure',
-      message:
-        shared?.enabled && !sharedGrant
+      message: !enabled.includes('sharedVolume')
+        ? i18n(
+            'No external target. The continuous backup stays on this server only, recoverable only from a StartOS backup you take manually — likely stale when you need it, risking Ark/Lightning funds received or moved since. Add an external target under Actions → Continuous Backups.',
+          )
+        : volume
           ? i18n(
-              'The selected shared volume is not granted to Bark. Grant it read/write under Shared Volumes, then save Configure Continuous Backups again.',
+              'Shared Volume: the selected volume is on this server’s data drive, so it does not count as an external target. Use an attached drive or a network share, or add Google Drive, Dropbox, Nextcloud, or SFTP.',
             )
-          : shared?.enabled && sharedGrant?.readonly
-            ? i18n(
-                'The selected shared volume is granted read-only. Continuous backups need read/write.',
-              )
-            : shared?.enabled && sharedGrant?.kind === 'local'
-              ? i18n(
-                  'The selected shared volume is on this server’s data drive, so the continuous backup still stays on this server only. Use an attached drive or a network share, or add Google Drive, Dropbox, Nextcloud, or SFTP.',
-                )
-              : i18n(
-                  'No external target. The continuous backup stays on this server only, recoverable only from a StartOS backup you take manually — likely stale when you need it, risking Ark/Lightning funds received or moved since. Add an external target under Actions → Continuous Backups.',
-                ),
+          : i18n(
+              'Shared Volume: Bark has no read/write access to the selected volume. Grant it under Shared Volumes, or choose another volume in Configure Continuous Backups.',
+            ),
     }
 
   const age =
@@ -171,23 +149,27 @@ export const main = sdk.setupMain(async ({ effects }) => {
   await uiPasswordFile.read().const(effects)
 
   return sdk.Daemons.dynamic(effects, async ({ effects }) => {
-    // Grant changes refresh the containers that mount a shared volume.
-    // Unrelated daemons stay up.
-    const grants = await sdk.getSharedVolumes(effects).const()
-    const backupCfg = await backupConfigJson
-      .read()
-      .const(effects)
-      .catch(() => null)
-    const shared = backupCfg?.sharedVolume
-    const volumeId = shared?.enabled ? shared.volumeId : ''
-    const grant = grants.find((item) => item.id === volumeId)
-    const mountUses = {
-      volumeId,
-      granted: !!grant,
-      readonly: grant?.readonly ?? null,
-    }
+    const volumeId = backupVolume(
+      await backupConfigJson
+        .read((c) => c.sharedVolume)
+        .const(effects)
+        .catch(() => null),
+      await sdk.getSharedVolumes(effects).const(),
+    )?.id
+    // A container that tried a shared mount restarts whenever a granted volume
+    // changes, and so does everything requiring it: for restore-pull, the wallet.
+    const restoring = await startupFlagsJson
+      .read((f) => f.pendingRestore)
+      .once()
+      .catch(() => false)
+    const restoreVolumeId = restoring ? volumeId : undefined
 
-    const mounts = dataMounts()
+    const mounts = sdk.Mounts.of().mountVolume({
+      volume: sdk.volumes.main,
+      subpath: null,
+      mountpoint: '/data',
+      readonly: false,
+    })
 
     const barkdSub = sdk.SubContainer.of(
       effects,
@@ -214,11 +196,11 @@ export const main = sdk.setupMain(async ({ effects }) => {
         ),
         exec: {
           fn: async (sub) => {
-            await tryMountBackupVolume(sub, volumeId, grants)
+            await mountBackupVolume(sub, restoreVolumeId)
             return { command: ['sh', backupAgentScript, '--restore'] }
           },
         },
-        uses: mountUses,
+        uses: restoreVolumeId ?? null,
         requires: ['init-data'],
       })
       .addDaemon('barkd', {
@@ -330,11 +312,11 @@ export const main = sdk.setupMain(async ({ effects }) => {
         ),
         exec: {
           fn: async (sub) => {
-            await tryMountBackupVolume(sub, volumeId, grants)
+            await mountBackupVolume(sub, volumeId)
             return { command: ['sh', backupAgentScript] }
           },
         },
-        uses: mountUses,
+        uses: volumeId ?? null,
         ready: {
           display: null,
           fn: async () => ({ result: 'success', message: 'Active' }),

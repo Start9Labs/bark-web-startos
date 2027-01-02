@@ -3,8 +3,9 @@ import { sdk } from '../sdk'
 import { backupConfigJson } from '../fileModels/backupConfig.json'
 import {
   backupAgentScript,
+  backupVolume,
   describeBackupError,
-  tryMountBackupVolume,
+  mountBackupVolume,
 } from '../utils'
 
 export const backupNow = sdk.Action.withoutInput(
@@ -35,15 +36,14 @@ export const backupNow = sdk.Action.withoutInput(
       }),
       'backup-now',
       async (sub) => {
-        const cfg = await backupConfigJson
-          .read()
-          .once()
-          .catch(() => null)
-        const shared = cfg?.sharedVolume
-        if (shared?.enabled) {
-          const grants = await sdk.getSharedVolumes(effects).once()
-          await tryMountBackupVolume(sub, shared.volumeId, grants)
-        }
+        const volume = backupVolume(
+          await backupConfigJson
+            .read((c) => c.sharedVolume)
+            .once()
+            .catch(() => null),
+          await sdk.getSharedVolumes(effects).once(),
+        )
+        await mountBackupVolume(sub, volume?.id)
         return sub.exec(['sh', backupAgentScript, '--once'], { timeout: null })
       },
     )
