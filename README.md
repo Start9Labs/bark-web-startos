@@ -49,6 +49,7 @@ One image, built here, running five daemons that StartOS supervises independentl
 | `api-sub`          | The Node API  | 4001          | The login gate and the proxy that holds barkd's token |
 | `nginx-sub`        | nginx         | 8080          | Serves the app and proxies to the API; mounts nothing |
 | `backup-agent-sub` | A shell agent | —             | Watches the wallet database and ships snapshots       |
+| `restore-pull-sub` | The agent     | —             | Pulls the freshest snapshot before `barkd` starts     |
 
 The `barkd` and `rclone` binaries are fetched from their upstream releases with pinned checksums; the web app and API are built from the upstream tag, and the build fails unless that tag still names the pinned commit. `--no-ui` disables barkd's embedded frontend and its bearer-token startup URL; the password-protected Node API and nginx serve the wallet instead.
 
@@ -75,6 +76,8 @@ One volume, and where a file sits on it decides whether it is backed up.
 | `startupFlags.json`        | Restore    | The one-shot pending-restore flag                          |
 | `backup-watermark.json`    | The agent  | The newest generation shipped, for rollback detection      |
 | `local-backups/`           | The agent  | Encrypted snapshots of the always-on local backup          |
+
+The manifest sets `sharedVolumes: true`. The backup agent and Back Up Now mount the selected volume at `/mnt/shared-volumes/<id>`, outside `/data`, and only while Bark holds a read/write grant. The restore oneshot mounts it only while a restore waits, so a granted volume that changes, goes offline or comes back restarts the agent and leaves the wallet running. `barkd`, the API, and nginx do not mount it. The StartOS backup stores the volume id in `backup-config.json` and does not copy the shared volume's files.
 
 **The UI-auth files sit at the volume root, not in `barkd`'s directory, and that is not tidiness.** `barkd` treats its data directory as wallet-owned and aborts wallet creation if it finds any file it does not recognise there. Keeping `ui_password` and `ui_session_secret` as siblings of `.bark/` leaves that directory clean.
 
@@ -159,7 +162,7 @@ A required acknowledgement, not a setting. Run it when its critical task appears
 
 ### Configure Continuous Backups — Continuous Backups group
 
-A continuous backup is the encrypted wallet snapshot the agent keeps current on every target, as opposed to the point-in-time StartOS backup. This action adds the external targets — Google Drive, Dropbox, Nextcloud, or SFTP — beside the local copy that always runs. Run it during setup, and again to add, change, or disable a target.
+A continuous backup is the encrypted wallet snapshot the agent keeps current on every target, as opposed to the point-in-time StartOS backup. This action adds the external targets — Google Drive, Dropbox, Nextcloud, SFTP, or a shared volume — beside the local copy that always runs. Run it during setup, and again to add, change, or disable a target.
 
 - **What it changes:** `backup-config.json`.
 - **Cost:** immediate; available at any status.
@@ -170,6 +173,7 @@ A continuous backup is the encrypted wallet snapshot the agent keeps current on 
 - **An SFTP server's host key is pinned** (`sftp.knownHosts`, in `backup-config.json` and so in the StartOS backup). Saving the target scans the key and shows its fingerprint; a target saved before keys were pinned is pinned by the agent on its first connection. A different key afterwards fails that target as `sftp: hostkey`, at backup and at restore, and nothing is sent to it. Saving the target again re-scans when the host or port changed or that failure is current, which is how a rebuilt server's new key is accepted.
 - **An SFTP folder path is resolved against the directory the server starts the login in** — the home directory on a stock OpenSSH server, the top of a share or of the chroot on a NAS or a chrooted account — which rclone reads from the server on connect.
 - **A Nextcloud address is completed to `/remote.php/dav/files/USER/`**, where Nextcloud serves a user's files over WebDAV — a bare server address, the `/remote.php/dav/` interface the StartOS Nextcloud package exports, or `/remote.php/webdav` all become that, while an address already naming `/dav/files/` is kept as pasted.
+- **A shared-volume target stores the volume id**, not the display name. The form lists only volumes Bark has read/write access to. The agent copies with rclone's local remote and refuses to write unless that id is a writable mountpoint, so a missing mount cannot look like a successful copy onto the container filesystem. CIFS shares cannot set modification times, so its rclone remote sets `no_set_modtime`. A volume whose kind is `local` is accepted, but it stays on this server's data drive and does not satisfy the Continuous Backup check. An attached drive (`disk`) or a network share (`network`) does. If the volume is offline, that target fails and the other targets still run. A restore waits until it has read this wallet's copy from an enabled shared volume.
 - **What to do next:** wait for the Continuous Backup health check to report the new backup, then take a StartOS backup — the config is the pointer a restore needs.
 
 ### Back Up Now — Continuous Backups group
@@ -210,7 +214,7 @@ Six checks, but only two are shown. The rest pass no display — they exist so a
 | `backup-agent`  | — internal          | Always succeeds while the agent runs  |
 | `log-cap`       | — internal          | Always succeeds while the capper runs |
 
-**"Continuous Backup" reports failure when no external target is configured**, and that is a deliberate judgement rather than a fault. A local backup always runs, but recovering it depends on a manual StartOS backup, so it is likely stale exactly when it is needed — which for an Ark wallet risks funds received or moved since. The check says so in its message and points at the action.
+**"Continuous Backup" reports failure when no external target is configured**, and that is a deliberate judgement rather than a fault. A local backup always runs, but recovering it depends on a manual StartOS backup, so it is likely stale exactly when it is needed — which for an Ark wallet risks funds received or moved since. The check says so in its message and points at the action. A shared volume counts as external only when it is granted read/write and its kind is an attached drive or a network share. A volume on this server's data drive, a missing grant, or a read-only grant does not.
 
 With an external target configured, it reports the age of the last successful backup under the current settings. Until there is one, it lists the targets being copied to or reports the error for those settings. A failure can show when the last backup to all targets succeeded, even if it used earlier settings. With no wallet to copy, it stays idle. After a successful copy, transient failures have a half-hour grace period from the last success; a refused sign-in or changed SFTP host key is reported at once.
 
@@ -233,7 +237,7 @@ Excluded from the StartOS backup: the database and its journals, backup status a
 
 The watcher, Back Up Now and the restore oneshot serialize on `flock` over `/data/backup-agent.lock`, shared across their subcontainers.
 
-**Restore pulls the newest copy, and refuses a stale one.** The post-restore hook sets a flag; on the next start, a oneshot fetches and decrypts the freshest snapshot from the configured targets — each target's wallet folder and, for copies made before wallets had one, its folder root — and writes the database _before_ `barkd` opens it. **It waits while any enabled target cannot be consulted**: an unreachable target, one presenting a different SFTP host key, or one returning an unreadable marker may hold the newest copy, so loading another could restore an older wallet. Only rclone's "nothing at that path" (exit 3 or 4) counts as a target holding no copy. The restore stays pending, and the error says to fix the target or disable it if it is gone for good. This also applies when a marker was read successfully but the snapshot download then fails with a transport, authentication, or host-key error: an earlier successful marker read does not authorize loading an older copy. A missing or damaged snapshot can still be skipped within the watermark bound. A copy counts only if it decrypts to sound SQLite holding the `bark_properties` row `barkd` needs to open it, so a target serving an empty or damaged copy is skipped for the next-freshest. A restore that loads nothing stays pending and runs again on the next start, first discarding the bare database `barkd` creates when it starts without one. Every candidate, including a fallback, must meet the restored watermark — by its marker to be tried, and by the generation inside the snapshot to be loaded; an older or undated copy is **refused** rather than reverting the wallet. A stamped snapshot older than the marker ranking it is skipped. A folder-root copy that fails to decrypt is another wallet's, from before wallets had folders, and is skipped; any other failure there holds the restore. Copies from before snapshots carried a generation are judged by their marker, and only while the restored watermark predates that too; undated copies remain eligible only when no watermark was restored. Independent targets can supply a current copy when another is rolled back or damaged.
+**Restore pulls the newest copy, and refuses a stale one.** The post-restore hook sets a flag; on the next start, a oneshot fetches and decrypts the freshest snapshot from the configured targets — each target's wallet folder and, for copies made before wallets had one, its folder root — and writes the database _before_ `barkd` opens it. **It waits while any enabled target cannot be consulted**: an unreachable target, one presenting a different SFTP host key, or one returning an unreadable marker may hold the newest copy, so loading another could restore an older wallet. Only rclone's "nothing at that path" (exit 3 or 4) counts as a target holding no copy. A shared volume never does: on a mounted folder rclone reports an I/O or permission error the same way, and on a new server the user picks the volume again, so an enabled one holds the restore until this wallet's copy is read from it. The restore stays pending, and the error says to fix the target or disable it if it is gone for good. This also applies when a marker was read successfully but the snapshot download then fails with a transport, authentication, or host-key error: an earlier successful marker read does not authorize loading an older copy. A missing or damaged snapshot can still be skipped within the watermark bound. A copy counts only if it decrypts to sound SQLite holding the `bark_properties` row `barkd` needs to open it, so a target serving an empty or damaged copy is skipped for the next-freshest. A restore that loads nothing stays pending and runs again on the next start, first discarding the bare database `barkd` creates when it starts without one. Every candidate, including a fallback, must meet the restored watermark — by its marker to be tried, and by the generation inside the snapshot to be loaded; an older or undated copy is **refused** rather than reverting the wallet. A stamped snapshot older than the marker ranking it is skipped. A folder-root copy that fails to decrypt is another wallet's, from before wallets had folders, and is skipped; any other failure there holds the restore. Copies from before snapshots carried a generation are judged by their marker, and only while the restored watermark predates that too; undated copies remain eligible only when no watermark was restored. Independent targets can supply a current copy when another is rolled back or damaged.
 
 If no usable snapshot can be loaded, `barkd` exits with `failed to read properties` and the web UI cannot start. The mnemonic alone does not trigger automatic seed recovery in this package; restore stays pending for a later start.
 
@@ -251,6 +255,7 @@ If no usable snapshot can be loaded, `barkd` exits with `failed to read properti
 8. **A restore waits for every enabled target.** One that is down holds the restore until it is back or disabled.
 9. **One server per wallet.** Backups assume a single writer: running the same wallet on two servers at once, or rolling a target back from its own backup, is unsupported, and either can leave a target holding a copy that is not the newest.
 10. **A snapshot newer than the last StartOS backup can be replayed undetected** by whoever controls a target: the watermark only knows what that backup recorded. Two independent targets bound this.
+11. **A shared-volume target needs the user on every restore.** Uninstalling Bark removes its grants, so the volume has to be granted again. A volume added on a new server, or restored from a StartOS backup, has a new id and has to be chosen again as well, with the same folder. The snapshots live on the volume, not inside Bark's StartOS backup.
 
 ---
 
@@ -267,8 +272,10 @@ subcontainers:
   - api-sub # login gate and barkd proxy
   - nginx-sub # serves the app
   - backup-agent-sub # continuous backup
+  - restore-pull-sub # restore snapshot pull
 volumes:
   main: /data
+shared_volumes: true # selected backup volume mounted at /mnt/shared-volumes/<id>
 file_models:
   - ui_password
   - backup-config.json

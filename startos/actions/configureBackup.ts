@@ -13,6 +13,7 @@ import { i18n } from '../i18n'
 import { sdk } from '../sdk'
 import {
   backupFolderDefault,
+  backupVolume,
   nextcloudDavUrl,
   PROVIDER_NAMES,
   refusedSignins,
@@ -324,6 +325,7 @@ const WARNING = `<b>⚠ A StartOS backup is what makes these restorable.</b> You
 <b>After saving:</b> wait for the <b>Continuous Backup</b> health check to report the new backup, then take that StartOS backup.<br><br>
 <b>Setup:</b>
 <ul>
+<li><b>Shared Volume</b>: grant Bark read/write on the volume under the service's Shared Volumes controls, then choose it here. An attached drive or a network share is off-box. A folder on this server's data drive is not.</li>
 <li><b>SFTP</b>: point at any always-on SSH server (NAS, Raspberry Pi, VPS). Password or SSH key auth. The folder path is relative to the directory an SFTP login starts in — the home directory on most servers, elsewhere on a NAS or a chrooted account; connect with an SFTP client and run <code>pwd</code> to see it. No leading slash.</li>
 <li><b>Nextcloud</b>: create an app password under Settings → Security; the address is the one you open Nextcloud at (its WebDAV address works too). For a LAN server with a self-signed certificate, turn on "Trust self-signed certificate".</li>
 <li><b>Dropbox</b>: create a Scoped/App-folder app, enable files.content.read+write, then supply App Key + App Secret and enable this target. Submit once — you'll get a Dropbox link; approve it and paste the <b>authorization code Dropbox shows you</b> (not a "Generated access token") into the Authorization Code field, then submit again.</li>
@@ -557,6 +559,48 @@ const sftpFields = {
   }),
 }
 
+const NO_VOLUME = 'none'
+
+// The volumes Bark may write to, and the one the form opens on. A select needs a
+// listed value even while its target is off.
+async function volumeChoices(effects: T.Effects) {
+  const saved = await backupConfigJson
+    .read((c) => c.sharedVolume?.volumeId)
+    .once()
+    .catch(() => null)
+  const places = {
+    local: i18n('this server'),
+    disk: i18n('attached drive'),
+    network: i18n('network share'),
+  }
+  const values: Record<string, string> = {}
+  for (const v of await sdk.getSharedVolumes(effects).once())
+    if (!v.readonly) values[v.id] = `${v.name} (${places[v.kind]})`
+  if (saved && !values[saved])
+    values[saved] = i18n('Previously selected volume (no read/write access)')
+  if (!Object.keys(values).length)
+    values[NO_VOLUME] = i18n('Bark has no read/write access to a shared volume')
+  return { values, default: saved || Object.keys(values)[0] }
+}
+
+const sharedVolumeFields = {
+  'shared-volume-id': sdk.Value.dynamicSelect(async ({ effects }) => ({
+    name: i18n('Volume'),
+    description: i18n(
+      'Grant Bark read/write on a shared volume, then choose it here. An attached drive or a network share can survive losing this server. A folder on this server’s data drive cannot.',
+    ),
+    ...(await volumeChoices(effects)),
+  })),
+  'shared-path': sdk.Value.text({
+    name: i18n('Folder Path'),
+    description: i18n(
+      'Folder inside the shared volume. Created if missing. No leading slash.',
+    ),
+    default: backupFolderDefault,
+    required: false,
+  }),
+}
+
 // A storage target = an object with an enable toggle + its settings, so
 // toggling it off preserves the saved credentials.
 function storageTarget(
@@ -576,7 +620,7 @@ export const configureBackup = sdk.Action.withInput(
   async ({ effects }) => ({
     name: i18n('Configure Continuous Backups'),
     description: i18n(
-      'Add external targets (Drive, Dropbox, Nextcloud, SFTP) for the continuous backup, which always keeps a local copy on this server too. Requires a StartOS backup to be restorable — take one after enabling a target. Toggle a target off to keep its settings. Each wallet gets its own folder inside the one you name, so several wallets can share a target.',
+      'Add external targets (Drive, Dropbox, Nextcloud, SFTP, or a shared volume) for the continuous backup, which always keeps a local copy on this server too. Requires a StartOS backup to be restorable — take one after enabling a target. Toggle a target off to keep its settings. Each wallet gets its own folder inside the one you name, so several wallets can share a target.',
     ),
     warning: i18n(WARNING),
     allowedStatuses: 'any',
@@ -603,6 +647,11 @@ export const configureBackup = sdk.Action.withInput(
       ),
       sftpFields,
     ),
+    sharedVolume: storageTarget(
+      PROVIDER_NAMES.sharedVolume,
+      i18n('Back up to a StartOS shared volume granted to Bark.'),
+      sharedVolumeFields,
+    ),
   }),
 
   // Prefill must pass SDK validation without browser normalization.
@@ -615,6 +664,7 @@ export const configureBackup = sdk.Action.withInput(
     const d = cfg?.dropbox
     const n = cfg?.nextcloud
     const s = cfg?.sftp
+    const v = cfg?.sharedVolume
     const authType = s?.authType ?? 'password'
     return {
       gdrive: {
@@ -654,6 +704,11 @@ export const configureBackup = sdk.Action.withInput(
           },
         },
       },
+      sharedVolume: {
+        enabled: !!v?.enabled,
+        'shared-volume-id': (await volumeChoices(effects)).default,
+        'shared-path': v?.path || backupFolderDefault,
+      },
     } as any
   },
 
@@ -670,6 +725,7 @@ export const configureBackup = sdk.Action.withInput(
     const reauth: string[] = []
     let signinEndsNote = ''
     let hostKeyNote = ''
+    let localVolumeNote = ''
 
     for (const provider of VALID_PROVIDERS) {
       const o = (input as any)[provider] || {}
@@ -780,6 +836,37 @@ export const configureBackup = sdk.Action.withInput(
         }
         if (url) url = nextcloudDavUrl(url, user)
         patch.nextcloud = { enabled, url, user, pass, insecureTls, path }
+      } else if (provider === 'sharedVolume') {
+        const choice: string = o['shared-volume-id']
+        const volumeId = choice === NO_VOLUME ? '' : choice
+        const path: string = (
+          o['shared-path']?.trim() ||
+          prev.path ||
+          backupFolderDefault
+        ).replace(/\/+$/, '')
+        if (enabled) {
+          const volume = backupVolume(
+            { enabled, volumeId },
+            await sdk.getSharedVolumes(effects).once(),
+          )
+          if (!volume)
+            throw new Error(
+              i18n(
+                'Shared Volume: Bark has no read/write access to the selected volume. Grant it under Shared Volumes, or choose another volume in Configure Continuous Backups.',
+              ),
+            )
+          if (path.split('/').some((part) => ['', '.', '..'].includes(part)))
+            throw new Error(
+              i18n(
+                'Shared Volume: the folder path must be relative, with no leading slash and no .. segments.',
+              ),
+            )
+          if (volume.kind === 'local')
+            localVolumeNote = i18n(
+              'Shared Volume: the selected volume is on this server’s data drive, so it does not count as an external target. Use an attached drive or a network share, or add Google Drive, Dropbox, Nextcloud, or SFTP.',
+            )
+        }
+        patch.sharedVolume = { enabled, volumeId, path }
       } else {
         // sftp
         const auth = o.auth || { selection: 'password', value: {} }
@@ -858,6 +945,7 @@ export const configureBackup = sdk.Action.withInput(
         ...reauth,
         signinEndsNote,
         hostKeyNote,
+        localVolumeNote,
         i18n(
           'Your wallet database will be snapshotted, encrypted with your seed-derived key, and shipped to: ${targets} (plus the always-on local copy). The Continuous Backup health check shows when the copy is done, or why a target failed.',
           { targets: enabledList.map((p) => PROVIDER_NAMES[p]).join(', ') },

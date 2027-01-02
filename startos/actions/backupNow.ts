@@ -1,6 +1,12 @@
 import { i18n } from '../i18n'
 import { sdk } from '../sdk'
-import { backupAgentScript, describeBackupError } from '../utils'
+import { backupConfigJson } from '../fileModels/backupConfig.json'
+import {
+  backupAgentScript,
+  backupVolume,
+  describeBackupError,
+  mountBackupVolume,
+} from '../utils'
 
 export const backupNow = sdk.Action.withoutInput(
   'backup-now',
@@ -29,8 +35,17 @@ export const backupNow = sdk.Action.withoutInput(
         readonly: false,
       }),
       'backup-now',
-      async (sub) =>
-        sub.exec(['sh', backupAgentScript, '--once'], { timeout: null }),
+      async (sub) => {
+        const volume = backupVolume(
+          await backupConfigJson
+            .read((c) => c.sharedVolume)
+            .once()
+            .catch(() => null),
+          await sdk.getSharedVolumes(effects).once(),
+        )
+        await mountBackupVolume(sub, volume?.id)
+        return sub.exec(['sh', backupAgentScript, '--once'], { timeout: null })
+      },
     )
 
     if (res.exitCode === 4)

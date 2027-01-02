@@ -1,43 +1,33 @@
 import { IMPOSSIBLE, VersionInfo } from '@start9labs/start-sdk'
 
 export const current = VersionInfo.of({
-  version: '0.14.1:0',
+  version: '0.14.1:2',
   releaseNotes: {
-    en_US: `Updated Bark Web to 0.14.1. After updating, reload or close any Bark Wallet browser tabs that were already open.
+    en_US: `A restore no longer treats an unreadable shared volume as an empty one.
 
-- Fix: settings, the wallet name, tags, contacts and emergency exit addresses stay in step across browser tabs, instead of an older tab overwriting newer changes
-- Fix: an amount typed before the bitcoin price loads keeps its value instead of being read as USD or EUR
-- Fix: the dialog asking for an emergency exit address no longer opens right after an exit is claimed
+- Restore waits until this wallet's copy has been read from an enabled shared volume
+- After a restore, grant the volume to Bark again. On a new server, choose the volume and its folder again
+- The shared volume is mounted for restore only while a restore is waiting, so a NAS going offline does not restart the wallet`,
+    es_ES: `Una restauración ya no trata un volumen compartido ilegible como si estuviera vacío.
 
-[Full release notes](https://gitlab.com/ark-bitcoin/bark-web/-/blob/v0.14.1/CHANGELOG.md)`,
-    es_ES: `Bark Web actualizado a 0.14.1. Después de actualizar, recarga o cierra las pestañas del navegador con Bark Wallet que ya estuvieran abiertas.
+- La restauración espera hasta haber leído la copia de esta cartera desde un volumen compartido activado
+- Después de restaurar, concede de nuevo el volumen a Bark. En un servidor nuevo, elige otra vez el volumen y su carpeta
+- El volumen compartido se monta para restaurar solo mientras hay una restauración pendiente, así que si el NAS se desconecta la cartera no se reinicia`,
+    de_DE: `Eine Wiederherstellung behandelt ein unlesbares gemeinsames Volume nicht mehr als leer.
 
-- Corrección: los ajustes, el nombre del monedero, las etiquetas, los contactos y las direcciones de salida de emergencia se mantienen sincronizados entre pestañas, en lugar de que una pestaña antigua sobrescriba cambios más recientes
-- Corrección: un importe escrito antes de que cargue el precio de bitcoin conserva su valor en lugar de interpretarse como USD o EUR
-- Corrección: el diálogo que pide una dirección de salida de emergencia ya no se abre justo después de reclamar una salida
+- Die Wiederherstellung wartet, bis die Kopie dieser Wallet von einem aktivierten gemeinsamen Volume gelesen wurde
+- Gewähre Bark das Volume nach einer Wiederherstellung erneut. Auf einem neuen Server wähle das Volume und seinen Ordner erneut
+- Das gemeinsame Volume wird für die Wiederherstellung nur eingehängt, solange eine Wiederherstellung wartet. Geht das NAS offline, startet die Wallet deshalb nicht neu`,
+    pl_PL: `Przywracanie nie traktuje już nieczytelnego woluminu współdzielonego jak pustego.
 
-[Notas completas](https://gitlab.com/ark-bitcoin/bark-web/-/blob/v0.14.1/CHANGELOG.md)`,
-    de_DE: `Bark Web auf 0.14.1 aktualisiert. Laden Sie nach dem Update bereits geöffnete Browser-Tabs mit Bark Wallet neu oder schließen Sie sie.
+- Przywracanie czeka, aż kopia tego portfela zostanie odczytana z włączonego woluminu współdzielonego
+- Po przywróceniu ponownie przyznaj Barkowi dostęp do woluminu. Na nowym serwerze wybierz ponownie wolumin i jego folder
+- Wolumin współdzielony jest montowany do przywracania tylko wtedy, gdy przywracanie czeka, więc utrata NAS nie restartuje portfela`,
+    fr_FR: `Une restauration ne traite plus un volume partagé illisible comme un volume vide.
 
-- Behoben: Einstellungen, Wallet-Name, Tags, Kontakte und Notausstiegsadressen bleiben zwischen Browser-Tabs synchron, statt dass ein älterer Tab neuere Änderungen überschreibt
-- Behoben: Ein Betrag, der vor dem Laden des Bitcoin-Preises eingegeben wird, behält seinen Wert, statt als USD oder EUR gelesen zu werden
-- Behoben: Der Dialog, der nach einer Notausstiegsadresse fragt, öffnet sich nicht mehr direkt nach dem Einfordern eines Ausstiegs
-
-[Vollständige Versionshinweise](https://gitlab.com/ark-bitcoin/bark-web/-/blob/v0.14.1/CHANGELOG.md)`,
-    pl_PL: `Zaktualizowano Bark Web do 0.14.1. Po aktualizacji odśwież lub zamknij otwarte wcześniej karty przeglądarki z Bark Wallet.
-
-- Poprawka: ustawienia, nazwa portfela, tagi, kontakty i adresy wyjścia awaryjnego pozostają zgodne między kartami przeglądarki, zamiast być nadpisywane przez starszą kartę
-- Poprawka: kwota wpisana przed wczytaniem ceny bitcoina zachowuje swoją wartość, zamiast być odczytywana jako USD lub EUR
-- Poprawka: okno z prośbą o adres wyjścia awaryjnego nie otwiera się już zaraz po odebraniu środków z wyjścia
-
-[Pełne informacje o wydaniu](https://gitlab.com/ark-bitcoin/bark-web/-/blob/v0.14.1/CHANGELOG.md)`,
-    fr_FR: `Bark Web mis à jour vers 0.14.1. Après la mise à jour, rechargez ou fermez les onglets Bark Wallet déjà ouverts dans votre navigateur.
-
-- Correctif : les réglages, le nom du portefeuille, les étiquettes, les contacts et les adresses de sortie d’urgence restent synchronisés entre les onglets, au lieu qu’un ancien onglet écrase des modifications plus récentes
-- Correctif : un montant saisi avant le chargement du prix du bitcoin conserve sa valeur au lieu d’être lu en USD ou en EUR
-- Correctif : la fenêtre demandant une adresse de sortie d’urgence ne s’ouvre plus juste après la réclamation d’une sortie
-
-[Notes de version complètes](https://gitlab.com/ark-bitcoin/bark-web/-/blob/v0.14.1/CHANGELOG.md)`,
+- La restauration attend d’avoir lu la copie de ce portefeuille depuis un volume partagé activé
+- Après une restauration, accordez à nouveau le volume à Bark. Sur un nouveau serveur, choisissez à nouveau le volume et son dossier
+- Le volume partagé n’est monté pour la restauration que pendant qu’une restauration attend, donc une coupure du NAS ne redémarre pas le portefeuille`,
   },
   migrations: {
     // barkd before 0.9.1 cannot read BoardV2 checkpoints.

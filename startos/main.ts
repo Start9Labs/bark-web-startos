@@ -1,6 +1,9 @@
-import type { healthFns } from '@start9labs/start-sdk'
+import type { healthFns, T } from '@start9labs/start-sdk'
 import { access } from 'node:fs/promises'
-import { readBackupConfigSnapshot } from './fileModels/backupConfig.json'
+import {
+  backupConfigJson,
+  readBackupConfigSnapshot,
+} from './fileModels/backupConfig.json'
 import {
   backupErrorForConfig,
   backupStateJson,
@@ -13,12 +16,14 @@ import {
   apiPort,
   arkServer,
   backupAgentScript,
+  backupVolume,
   barkdPort,
   barkNetwork,
   capDebugLogScript,
   chainSource,
   describeBackupError,
   mnemonicSubpath,
+  mountBackupVolume,
   needsUser,
   PROVIDER_NAMES,
   uiPasswordPath,
@@ -37,13 +42,22 @@ function ago(seconds: number): string {
   return `${Math.round(seconds / 86400)}d`
 }
 
-async function continuousBackupStatus(): Promise<healthFns.HealthCheckResult> {
+async function continuousBackupStatus(
+  effects: T.Effects,
+): Promise<healthFns.HealthCheckResult> {
   const state = await backupStateJson
     .read()
     .once()
     .catch(() => null)
   const saved = await readBackupConfigSnapshot()
   const enabled = VALID_PROVIDERS.filter((p) => saved?.config[p]?.enabled)
+  const volume = backupVolume(
+    saved?.config.sharedVolume,
+    await sdk.getSharedVolumes(effects).once(),
+  )
+  const offBox = enabled.some(
+    (p) => p !== 'sharedVolume' || (volume && volume.kind !== 'local'),
+  )
   const error = saved ? backupErrorForConfig(state, saved.digest) : null
   const restoring = await startupFlagsJson
     .read((f) => f.pendingRestore)
@@ -64,12 +78,20 @@ async function continuousBackupStatus(): Promise<healthFns.HealthCheckResult> {
   // A local backup always runs, but recovering it depends on a manual
   // StartOS backup, so it's likely stale when you need it. Only an
   // off-box target stays current — no external target => failing.
-  if (!saved || !enabled.length)
+  if (!saved || !offBox)
     return {
       result: 'failure',
-      message: i18n(
-        'No external target. The continuous backup stays on this server only, recoverable only from a StartOS backup you take manually — likely stale when you need it, risking Ark/Lightning funds received or moved since. Add an external target under Actions → Continuous Backups.',
-      ),
+      message: !enabled.includes('sharedVolume')
+        ? i18n(
+            'No external target. The continuous backup stays on this server only, recoverable only from a StartOS backup you take manually — likely stale when you need it, risking Ark/Lightning funds received or moved since. Add an external target under Actions → Continuous Backups.',
+          )
+        : volume
+          ? i18n(
+              'Shared Volume: the selected volume is on this server’s data drive, so it does not count as an external target. Use an attached drive or a network share, or add Google Drive, Dropbox, Nextcloud, or SFTP.',
+            )
+          : i18n(
+              'Shared Volume: Bark has no read/write access to the selected volume. Grant it under Shared Volumes, or choose another volume in Configure Continuous Backups.',
+            ),
     }
 
   const age =
@@ -126,154 +148,188 @@ export const main = sdk.setupMain(async ({ effects }) => {
   // takes effect and drops existing sessions.
   await uiPasswordFile.read().const(effects)
 
-  const mounts = sdk.Mounts.of().mountVolume({
-    volume: sdk.volumes.main,
-    subpath: null,
-    mountpoint: '/data',
-    readonly: false,
-  })
+  return sdk.Daemons.dynamic(effects, async ({ effects }) => {
+    const volumeId = backupVolume(
+      await backupConfigJson
+        .read((c) => c.sharedVolume)
+        .const(effects)
+        .catch(() => null),
+      await sdk.getSharedVolumes(effects).const(),
+    )?.id
+    // A container that tried a shared mount restarts whenever a granted volume
+    // changes, and so does everything requiring it: for restore-pull, the wallet.
+    const restoring = await startupFlagsJson
+      .read((f) => f.pendingRestore)
+      .once()
+      .catch(() => false)
+    const restoreVolumeId = restoring ? volumeId : undefined
 
-  const barkdSub = sdk.SubContainer.of(
-    effects,
-    { imageId: 'bark' },
-    mounts,
-    'barkd-sub',
-  )
+    const mounts = sdk.Mounts.of().mountVolume({
+      volume: sdk.volumes.main,
+      subpath: null,
+      mountpoint: '/data',
+      readonly: false,
+    })
 
-  return sdk.Daemons.of(effects)
-    .addOneshot('init-data', {
-      subcontainer: barkdSub,
-      exec: { command: ['mkdir', '-p', walletDir] },
-      requires: [],
-    })
-    .addOneshot('restore-pull', {
-      // On a restore (pendingRestore flag), fetch + decrypt the latest external
-      // wallet snapshot and write db.sqlite BEFORE barkd opens the database.
-      // No-ops on a normal start or when no target is configured.
-      subcontainer: barkdSub,
-      exec: { command: ['sh', backupAgentScript, '--restore'] },
-      requires: ['init-data'],
-    })
-    .addDaemon('barkd', {
-      subcontainer: barkdSub,
-      exec: {
-        command: [
-          'barkd',
-          '--port',
-          String(barkdPort),
-          '--host',
-          '127.0.0.1',
-          '--datadir',
-          walletDir,
-          // The embedded UI logs a bearer-token URL at startup.
-          '--no-ui',
-          // barkd 0.5.0 made GET /api/v1/wallet/mnemonic opt-in, 404 by
-          // default. The wallet's Settings screen is the only place a user can
-          // read the phrase after onboarding — a wallet created before
-          // bark-web 0.8.0 was generated for them and never displayed one, the
-          // create flow lets them skip the confirmation step, and an imported
-          // wallet never shows it at all. From bark-web 0.7.2 the endpoint is
-          // reachable only through the API's session-guarded POST
-          // /api/reveal-mnemonic, on a daemon bound to loopback behind a
-          // bearer token.
-          '--expose-mnemonic',
-        ],
-      },
-      ready: {
-        display: null,
-        fn: () =>
-          sdk.healthCheck.checkPortListening(effects, barkdPort, {
-            successMessage: 'The wallet daemon is ready',
-            errorMessage: 'The wallet daemon is starting',
-          }),
-      },
-      requires: ['restore-pull'],
-    })
-    .addDaemon('api', {
-      subcontainer: sdk.SubContainer.of(
-        effects,
-        { imageId: 'bark' },
-        mounts,
-        'api-sub',
-      ),
-      exec: {
-        command: ['sh', '-c', 'cd /app/api && exec node dist/index.js'],
-        env: {
-          PORT: String(apiPort),
-          HOST: '127.0.0.1',
-          WALLET_DIR: walletDir,
-          WALLET_DATA_PATH: walletDataPath,
-          BARKD_URL: `http://127.0.0.1:${barkdPort}`,
-          ARK_SERVER: arkServer,
-          CHAIN_SOURCE: chainSource,
-          BARK_NETWORK: barkNetwork,
-          UI_AUTH: 'true',
-          UI_PASSWORD_FILE: uiPasswordPath,
-          UI_SESSION_SECRET_FILE: uiSessionSecretPath,
+    const barkdSub = sdk.SubContainer.of(
+      effects,
+      { imageId: 'bark' },
+      mounts,
+      'barkd-sub',
+    )
+
+    return sdk.Daemons.of(effects)
+      .addOneshot('init-data', {
+        subcontainer: barkdSub,
+        exec: { command: ['mkdir', '-p', walletDir] },
+        requires: [],
+      })
+      .addOneshot('restore-pull', {
+        // On a restore (pendingRestore flag), fetch + decrypt the latest external
+        // wallet snapshot and write db.sqlite BEFORE barkd opens the database.
+        // No-ops on a normal start or when no target is configured.
+        subcontainer: sdk.SubContainer.of(
+          effects,
+          { imageId: 'bark' },
+          mounts,
+          'restore-pull-sub',
+        ),
+        exec: {
+          fn: async (sub) => {
+            await mountBackupVolume(sub, restoreVolumeId)
+            return { command: ['sh', backupAgentScript, '--restore'] }
+          },
         },
-      },
-      ready: {
-        display: null,
-        fn: () =>
-          sdk.healthCheck.checkPortListening(effects, apiPort, {
-            successMessage: 'The API is ready',
-            errorMessage: 'The API is starting',
-          }),
-      },
-      requires: ['barkd'],
-    })
-    .addDaemon('nginx', {
-      subcontainer: sdk.SubContainer.of(
-        effects,
-        { imageId: 'bark' },
-        null,
-        'nginx-sub',
-      ),
-      exec: { command: ['nginx', '-g', 'daemon off;'] },
-      ready: {
-        display: i18n('Web Interface'),
-        fn: () =>
-          sdk.healthCheck.checkPortListening(effects, uiPort, {
-            successMessage: i18n('The web interface is ready'),
-            errorMessage: i18n('The web interface is not ready'),
-          }),
-      },
-      requires: ['api'],
-    })
-    .addDaemon('log-cap', {
-      // barkd appends to .bark/debug.log and never rotates it, so the file
-      // grows without bound and rides along in the native backup unless
-      // something bounds it here.
-      subcontainer: barkdSub,
-      exec: { command: ['sh', '-c', capDebugLogScript] },
-      ready: {
-        display: null,
-        fn: async () => ({ result: 'success', message: 'Active' }),
-      },
-      requires: ['barkd'],
-    })
-    .addDaemon('backup-agent', {
-      // Watches db.sqlite, snapshots on change (+ a periodic backstop),
-      // encrypts with a seed-derived key, and ships to the configured targets.
-      subcontainer: sdk.SubContainer.of(
-        effects,
-        { imageId: 'bark' },
-        mounts,
-        'backup-agent-sub',
-      ),
-      exec: { command: ['sh', backupAgentScript] },
-      ready: {
-        display: null,
-        fn: async () => ({ result: 'success', message: 'Active' }),
-      },
-      requires: ['barkd'],
-    })
-    .addHealthCheck('backup-status', {
-      ready: {
-        display: i18n('Continuous Backup'),
-        fn: continuousBackupStatus,
-      },
-      // Not backup-agent: a waiting restore keeps barkd, and so the agent, down.
-      requires: ['restore-pull'],
-    })
+        uses: restoreVolumeId ?? null,
+        requires: ['init-data'],
+      })
+      .addDaemon('barkd', {
+        subcontainer: barkdSub,
+        exec: {
+          command: [
+            'barkd',
+            '--port',
+            String(barkdPort),
+            '--host',
+            '127.0.0.1',
+            '--datadir',
+            walletDir,
+            // The embedded UI logs a bearer-token URL at startup.
+            '--no-ui',
+            // barkd 0.5.0 made GET /api/v1/wallet/mnemonic opt-in, 404 by
+            // default. The wallet's Settings screen is the only place a user can
+            // read the phrase after onboarding — a wallet created before
+            // bark-web 0.8.0 was generated for them and never displayed one, the
+            // create flow lets them skip the confirmation step, and an imported
+            // wallet never shows it at all. From bark-web 0.7.2 the endpoint is
+            // reachable only through the API's session-guarded POST
+            // /api/reveal-mnemonic, on a daemon bound to loopback behind a
+            // bearer token.
+            '--expose-mnemonic',
+          ],
+        },
+        ready: {
+          display: null,
+          fn: () =>
+            sdk.healthCheck.checkPortListening(effects, barkdPort, {
+              successMessage: 'The wallet daemon is ready',
+              errorMessage: 'The wallet daemon is starting',
+            }),
+        },
+        requires: ['restore-pull'],
+      })
+      .addDaemon('api', {
+        subcontainer: sdk.SubContainer.of(
+          effects,
+          { imageId: 'bark' },
+          mounts,
+          'api-sub',
+        ),
+        exec: {
+          command: ['sh', '-c', 'cd /app/api && exec node dist/index.js'],
+          env: {
+            PORT: String(apiPort),
+            HOST: '127.0.0.1',
+            WALLET_DIR: walletDir,
+            WALLET_DATA_PATH: walletDataPath,
+            BARKD_URL: `http://127.0.0.1:${barkdPort}`,
+            ARK_SERVER: arkServer,
+            CHAIN_SOURCE: chainSource,
+            BARK_NETWORK: barkNetwork,
+            UI_AUTH: 'true',
+            UI_PASSWORD_FILE: uiPasswordPath,
+            UI_SESSION_SECRET_FILE: uiSessionSecretPath,
+          },
+        },
+        ready: {
+          display: null,
+          fn: () =>
+            sdk.healthCheck.checkPortListening(effects, apiPort, {
+              successMessage: 'The API is ready',
+              errorMessage: 'The API is starting',
+            }),
+        },
+        requires: ['barkd'],
+      })
+      .addDaemon('nginx', {
+        subcontainer: sdk.SubContainer.of(
+          effects,
+          { imageId: 'bark' },
+          null,
+          'nginx-sub',
+        ),
+        exec: { command: ['nginx', '-g', 'daemon off;'] },
+        ready: {
+          display: i18n('Web Interface'),
+          fn: () =>
+            sdk.healthCheck.checkPortListening(effects, uiPort, {
+              successMessage: i18n('The web interface is ready'),
+              errorMessage: i18n('The web interface is not ready'),
+            }),
+        },
+        requires: ['api'],
+      })
+      .addDaemon('log-cap', {
+        // barkd appends to .bark/debug.log and never rotates it, so the file
+        // grows without bound and rides along in the native backup unless
+        // something bounds it here.
+        subcontainer: barkdSub,
+        exec: { command: ['sh', '-c', capDebugLogScript] },
+        ready: {
+          display: null,
+          fn: async () => ({ result: 'success', message: 'Active' }),
+        },
+        requires: ['barkd'],
+      })
+      .addDaemon('backup-agent', {
+        // Watches db.sqlite, snapshots on change (+ a periodic backstop),
+        // encrypts with a seed-derived key, and ships to the configured targets.
+        subcontainer: sdk.SubContainer.of(
+          effects,
+          { imageId: 'bark' },
+          mounts,
+          'backup-agent-sub',
+        ),
+        exec: {
+          fn: async (sub) => {
+            await mountBackupVolume(sub, volumeId)
+            return { command: ['sh', backupAgentScript] }
+          },
+        },
+        uses: volumeId ?? null,
+        ready: {
+          display: null,
+          fn: async () => ({ result: 'success', message: 'Active' }),
+        },
+        requires: ['barkd'],
+      })
+      .addHealthCheck('backup-status', {
+        ready: {
+          display: i18n('Continuous Backup'),
+          fn: () => continuousBackupStatus(effects),
+        },
+        // Not backup-agent: a waiting restore keeps barkd, and so the agent, down.
+        requires: ['restore-pull'],
+      })
+  })
 })

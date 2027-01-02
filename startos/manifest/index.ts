@@ -11,6 +11,7 @@ export const manifest = setupManifest({
   donationUrl: null,
   description: { short, long },
   volumes: ['main'],
+  sharedVolumes: true,
   images: {
     bark: {
       source: { dockerBuild: { dockerfile: 'bark.Dockerfile' } },
